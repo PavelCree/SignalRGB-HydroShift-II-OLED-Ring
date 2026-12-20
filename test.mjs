@@ -111,7 +111,7 @@ function initialize(mode = "Paused") {
 }
 
 assert.equal(p.Type(), "network");
-assert.equal(p.Version(), "2.6.2");
+assert.equal(p.Version(), "2.6.3");
 assert.deepEqual(parameters[0].values, [
     "Paused",
     "Canvas",
