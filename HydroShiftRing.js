@@ -1,7 +1,7 @@
 // HydroShift II OLED Curved 360. L-Connect owns both USB interfaces.
-/* global device, service, RingMode, XMLHttpRequest */
+/* global device, service, RingMode, CanvasFPS, XMLHttpRequest */
 export function Name() { return "HydroShift II OLED Curved - L-Connect Ring"; }
-export function Version() { return "2.2.0"; }
+export function Version() { return "2.3.0"; }
 export function Publisher() { return "Community"; }
 export function Type() { return "network"; }
 export function Validate() { return true; }
@@ -23,12 +23,18 @@ const effects = {
     "Test Wave once": {id: 1, once: true},
     "Canvas Paint": {id: 5},
     "Canvas Wave": {id: 1},
-    "Canvas Tide": {id: 7}
+    "Canvas Tide": {id: 7},
+    "Prism Wave": {id: 1, offsets: [0, 60, 120, 180, 240, 300]},
+    "Aurora Tide": {id: 7, offsets: [-48, -24, 0, 24, 48, 72]}
 };
 
 export function ControllableParameters() {
-    return [{property: "RingMode", label: "Ring output", type: "combobox",
-        values: ["Paused"].concat(Object.keys(effects)), default: "Paused"}];
+    return [
+        {property: "RingMode", label: "Ring output", type: "combobox",
+            values: ["Paused"].concat(Object.keys(effects)), default: "Paused"},
+        {property: "CanvasFPS", label: "Canvas updates per second", type: "number",
+            min: 2, max: 20, default: 20}
+    ];
 }
 
 // Announce one local bridge. No polling, LAN discovery or USB handle.
@@ -69,7 +75,7 @@ export function Initialize() {
     active = true;
     mode = "";
     nextWrite = 0;
-    device.log("L-Connect Ring 2.2.0 | local HTTP | six-color palettes | USB disabled");
+    device.log("L-Connect Ring 2.3.0 | local HTTP | six-color palettes | USB disabled");
 }
 
 export function Shutdown() {
@@ -149,11 +155,35 @@ function samplePoint(point) {
     return [0, 1, 2].map(i => Math.max(0, Math.min(255, Math.round(sample[i]))));
 }
 
+// Keep the sampled HSV value (peak channel), including fades to black.
+// Near-neutral inputs use a stable cyan-blue hue instead of amplifying RGB noise.
+function accentPalette([r, g, b], offsets) {
+    const peak = Math.max(r, g, b);
+    const range = peak - Math.min(r, g, b);
+    let hue = 195;
+    if (range > peak * 0.08) {
+        if (peak === r) hue = 60 * (g - b) / range;
+        else if (peak === g) hue = 120 + 60 * (b - r) / range;
+        else hue = 240 + 60 * (r - g) / range;
+    }
+    const chroma = Math.max(range, peak * 0.75);
+    return offsets.map(offset => {
+        const h = (hue + offset + 360) % 360;
+        // HSV to RGB, with one triangular ramp per channel.
+        return [5, 3, 1].map(phase => {
+            const k = (h / 60 + phase) % 6;
+            return Math.round(peak - chroma * Math.max(0, Math.min(k, 4 - k, 1)));
+        });
+    });
+}
+
 function frame() {
     if (mode === "Test cyan once") return [[0, 255, 255]];
     if (mode === "Test Wave once") {
         return [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0], [0, 255, 255], [255, 0, 255]];
     }
+    const offsets = effects[mode].offsets;
+    if (offsets) return accentPalette(samplePoint(points[0]), offsets);
     return effects[mode].id === 2 ? [samplePoint(points[0])] : points.map(samplePoint);
 }
 
@@ -179,7 +209,9 @@ function sendColor() {
         Colors: pixels.map(colorSetting), Brightness: 100,
         Speed: id === 2 ? null : 75, IsReverseDirection: id === 1 ? false : null
     }};
-    nextWrite = Date.now() + 500;
+    // Only one HTTP request can be pending. Sample fresh on the next render.
+    const fps = typeof CanvasFPS === "undefined" ? 20 : Math.max(2, Math.min(20, Number(CanvasFPS) || 20));
+    nextWrite = Date.now() + Math.ceil(1000 / fps);
     post("Device&devicePath=" + target + "&type=SetLightingEffectSetting",
         JSON.stringify(payload), function(text, status) {
             const result = String(text || "").trim();

@@ -26,6 +26,7 @@ try {
   }
  };
  globalThis.RingMode='Canvas';
+ globalThis.CanvasFPS=20;
  p.Initialize();p.Render();
  for(let i=0;i<100 && logs.length<2;i++) await new Promise(r=>setTimeout(r,10));
  assert.equal(calls.length,2);
@@ -78,5 +79,26 @@ try {
    assert.equal(payload.Setting.IsReverseDirection,id===1?false:null);
    assert.deepEqual(rgb(payload),p.LedPositions().map(([x,y])=>[x,y,128]));
  }
- console.log('PASS loopback discovery, Static, Wave test, Paint/Wave/Tide canvas palettes');
+ // Generated palettes must preserve a saturated input, while black must stay black.
+ globalThis.device.color=()=>sample;
+ for(const [name,id,reverse] of [["Prism Wave",1,false],["Aurora Tide",7,null]]) {
+   sample=[255,0,0];
+   const payload = await changeMode(name);
+   const colors = rgb(payload);
+   assert.equal(payload.Mode,id);
+   assert.equal(payload.Setting.Speed,75);
+   assert.equal(payload.Setting.IsReverseDirection,reverse);
+   assert.equal(colors.length,6);
+   assert.ok(colors.some(color=>color.join(',')==='255,0,0'),name+' must include the input red');
+   assert.ok(new Set(colors.map(color=>color.join(','))).size>1,name+' must generate distinct colors');
+
+   const count=calls.length;
+   sample=[0,0,0];
+   await new Promise(r=>setTimeout(r,100));
+   p.Render();
+   for(let i=0;i<100 && calls.length<count+1;i++) await new Promise(r=>setTimeout(r,10));
+   assert.equal(calls.length,count+1,name+' must allow a rapid re-render at 20 FPS');
+   assert.deepEqual(rgb(JSON.parse(calls.at(-1)[2])),Array(6).fill([0,0,0]));
+ }
+ console.log('PASS loopback discovery, Static, Wave test, canvas and generated palettes, 20 FPS re-render');
 }finally{server.close()}

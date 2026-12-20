@@ -9,6 +9,7 @@ let discoveryStatus = 200;
 let lightingStatus = 200;
 let lightingReply = "true";
 let deferDiscovery = false;
+let deferLighting = false;
 let canvasColor = [12, 34, 56];
 let canvasPixels = null;
 const requests = [];
@@ -43,7 +44,7 @@ class FakeXMLHttpRequest {
         if (this.url === base + "SyncControllerList") {
             this.complete(discoveryStatus, JSON.stringify(controllers));
         } else {
-            this.complete(lightingStatus, lightingReply);
+            if (!deferLighting) this.complete(lightingStatus, lightingReply);
         }
     }
 
@@ -100,6 +101,7 @@ function resetHttp() {
     lightingStatus = 200;
     lightingReply = "true";
     deferDiscovery = false;
+    deferLighting = false;
 }
 
 function initialize(mode = "Paused") {
@@ -109,7 +111,7 @@ function initialize(mode = "Paused") {
 }
 
 assert.equal(p.Type(), "network");
-assert.equal(p.Version(), "2.2.0");
+assert.equal(p.Version(), "2.3.0");
 assert.deepEqual(parameters[0].values, [
     "Paused",
     "Test cyan once",
@@ -118,6 +120,8 @@ assert.deepEqual(parameters[0].values, [
     "Canvas Paint",
     "Canvas Wave",
     "Canvas Tide",
+    "Prism Wave",
+    "Aurora Tide",
 ]);
 const discovery = new p.DiscoveryService();
 discovery.Initialize();
@@ -217,9 +221,9 @@ advance();
 p.Render();
 const changedLast = [254, 1, 128];
 canvasPixels.set(ringPositions.at(-1).join(","), changedLast);
-advance(499);
+advance(49);
 p.Render();
-assert.equal(lightingRequests().length, 1, "Canvas Paint writes must be limited to 2 Hz");
+assert.equal(lightingRequests().length, 1, "Canvas Paint writes must be limited to 20 Hz");
 advance(1);
 p.Render();
 assert.equal(lightingRequests().length, 2, "changing only the last LED must send a full frame");
@@ -249,9 +253,9 @@ advance();
 p.Render();
 assert.equal(lightingRequests().length, 1);
 canvasColor = [90, 80, 70];
-advance(499);
+advance(49);
 p.Render();
-assert.equal(lightingRequests().length, 1, "canvas writes must be limited to 2 Hz");
+assert.equal(lightingRequests().length, 1, "Canvas defaults to at most 20 Hz");
 advance(1);
 p.Render();
 assert.equal(lightingRequests().length, 2);
@@ -263,6 +267,59 @@ advance(15000);
 p.Render();
 assert.match(logs.at(-1), /Canvas unchanged RGB 90,80,70/);
 assert.equal(lightingRequests().length, 2);
+
+// A delayed lighting reply drops intermediate frames. No stale color replay.
+initialize("Canvas Wave");
+deferLighting = true;
+for (let i = 0; i < 10; i++) {
+    canvasColor = [i, 0, 0];
+    advance(50);
+    p.Render();
+}
+assert.equal(lightingRequests().length, 1);
+lightingRequests()[0].complete(200, "true");
+p.Render();
+assert.equal(lightingRequests().length, 2);
+assert.equal(JSON.parse(lightingRequests()[1].body).Setting.Colors[0].R, 9);
+p.Shutdown();
+
+for (const [mode, fps, expected] of [["Canvas Wave",20,20], ["Canvas Tide",10,10], ["Canvas Paint",2,2]]) {
+    initialize(mode);
+    globalThis.CanvasFPS = fps;
+    for (let t = 0; t < 1000; t += 10) {
+        canvasPixels = new Map(ringPositions.map(([x, y], i) => [[x,y].join(","), [t / 10, i * 40, 0]]));
+        advance(10);
+        p.Render();
+    }
+    assert.equal(lightingRequests().length, expected);
+    for (const request of lightingRequests()) {
+        const colors = JSON.parse(request.body).Setting.Colors;
+        assert.deepEqual(colors.map(c => c.G), [0,40,80,120,160,200]);
+    }
+    canvasPixels = null;
+}
+globalThis.CanvasFPS = 20;
+
+for (const [mode, id] of [["Prism Wave", 1], ["Aurora Tide", 7]]) {
+    initialize(mode);
+    for (const sample of [[255,0,0], [0,128,0], [0,0,200], [90,90,90], [0,0,0]]) {
+        canvasColor = sample;
+        advance(50);
+        p.Render();
+        const body = JSON.parse(lightingRequests().at(-1).body);
+        assert.equal(body.Mode, id);
+        const palette = body.Setting.Colors.map(({R,G,B}) => [R,G,B]);
+        assert.equal(palette.length, 6);
+        for (const pixel of palette) assert.equal(Math.max(...pixel), Math.max(...sample));
+        if (sample.some(Boolean)) assert.equal(new Set(palette.map(String)).size, 6);
+        if (sample.includes(255) || sample.includes(128) || sample.includes(200)) {
+            assert.deepEqual(palette[mode === "Prism Wave" ? 0 : 2], sample);
+        }
+    }
+    advance(1000);
+    p.Render();
+    assert.equal(lightingRequests().length, 5);
+}
 
 // A settings endpoint can return a numeric code or a settings object on HTTP 200.
 for (const reply of ["1", '{"Mode":2}', '"OK"', "true", ""]) {
