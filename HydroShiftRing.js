@@ -1,7 +1,7 @@
 // HydroShift II OLED Curved 360. L-Connect owns both USB interfaces.
-/* global device, service, RingMode, CanvasFPS, PaletteTiming, XMLHttpRequest */
+/* global device, service, RingMode, CanvasFPS, CanvasRefresh, PaletteTiming, XMLHttpRequest */
 export function Name() { return "HydroShift II OLED Curved - L-Connect Ring"; }
-export function Version() { return "2.5.0"; }
+export function Version() { return "2.5.1"; }
 export function Publisher() { return "Community"; }
 export function Type() { return "network"; }
 export function Validate() { return true; }
@@ -50,7 +50,9 @@ export function ControllableParameters() {
         {property: "CanvasFPS", label: "Canvas updates per second", type: "number",
             min: 2, max: 20, default: 20},
         {property: "PaletteTiming", label: "Multicolor Canvas timing", type: "combobox",
-            values: ["Effect step", "Full cycle", "Live"], default: "Effect step"}
+            values: ["Effect step", "Full cycle", "Live"], default: "Effect step"},
+        {property: "CanvasRefresh", label: "Static Canvas refresh (seconds, 0 = off)", type: "number",
+            min: 0, max: 30, default: 2}
     ];
 }
 
@@ -71,6 +73,7 @@ let target = "";
 let pending = null;
 let failed = false;
 let lastColor = "";
+let lastAppliedAt = 0;
 let nextWrite = 0;
 let deadline = 0;
 let retryIndex = 0;
@@ -91,6 +94,7 @@ function reset() {
     target = "";
     failed = false;
     lastColor = "";
+    lastAppliedAt = 0;
 }
 
 export function Initialize() {
@@ -280,7 +284,14 @@ function sendColor() {
     const pixels = timedPalette(sample, now);
     if (!pixels) return;
     const key = effects[mode].native ? "native" : pixels.join(";");
-    if (lastColor === key) return;
+    if (lastColor === key) {
+        // Reapplying an animated setting can restart the effect. Only Static
+        // has no playback position, including when its color is black.
+        if (mode !== "Canvas") return;
+        const seconds = typeof CanvasRefresh === "undefined" ? 2 : Number(CanvasRefresh);
+        if (!Number.isFinite(seconds) || seconds <= 0 ||
+            now - lastAppliedAt < Math.min(30, Math.max(1, seconds)) * 1000) return;
+    }
     const id = effects[mode].id;
     const payload = {IgnoreApply: false, Mode: id, Setting: {
         Colors: effects[mode].native ? null : pixels.map(colorSetting), Brightness: 100,
@@ -292,7 +303,8 @@ function sendColor() {
             if (rejected(result)) return fail("L-Connect rejected lighting");
             if (!lastColor) device.log(mode + " | Lighting HTTP " + status);
             retryIndex = 0;
-            paletteStart = pixels.every(rgb => rgb.every(v => v === 0)) ? null : Date.now();
+            lastAppliedAt = Date.now();
+            paletteStart = pixels.every(rgb => rgb.every(v => v === 0)) ? null : lastAppliedAt;
             history = [];
             lastColor = key;
         });

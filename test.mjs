@@ -111,7 +111,7 @@ function initialize(mode = "Paused") {
 }
 
 assert.equal(p.Type(), "network");
-assert.equal(p.Version(), "2.5.0");
+assert.equal(p.Version(), "2.5.1");
 assert.deepEqual(parameters[0].values, [
     "Paused",
     "Canvas",
@@ -333,10 +333,59 @@ advance();
 p.Render();
 assert.equal(lightingRequests().length, 2, "unchanged canvas color must be deduplicated");
 
-advance(15000);
+advance(1000);
 p.Render();
+assert.equal(lightingRequests().length, 3, "refresh unchanged static color after two seconds");
+assert.equal(lightingRequests()[2].body, lightingRequests()[1].body);
+assert.equal(requests.length, 4, "keep the existing controller path");
 assert.doesNotMatch(logs.at(-1), /Canvas unchanged/);
+
+// A real change replaces the previous color and starts a fresh interval.
+initialize("Canvas");
+show(blue, 50);
+show(red, 1900);
+show(red, 100);
 assert.equal(lightingRequests().length, 2);
+show(red, 1900);
+assert.equal(lightingRequests().length, 3);
+assert.equal(lightingRequests()[2].body, lightingRequests()[1].body);
+show([0,0,0], 50);
+show([0,0,0], 2000);
+assert.equal(lightingRequests().length, 5);
+assert.equal(lightingRequests()[4].body, lightingRequests()[3].body);
+globalThis.CanvasRefresh = 0;
+show([0,0,0], 60000);
+assert.equal(lightingRequests().length, 5);
+globalThis.CanvasRefresh = "1";
+show(blue, 50);
+show(blue, 1000);
+assert.equal(lightingRequests().length, 7);
+RingMode = "Paused";
+show(blue, 5000);
+assert.equal(lightingRequests().length, 7);
+
+for (const timing of ["Live", "Effect step", "Full cycle"]) {
+    globalThis.PaletteTiming = timing;
+    for (const name of parameters[0].values.filter(x => !["Paused", "Canvas"].includes(x))) {
+        initialize(name);
+        show(blue, 50);
+        for (let i=0; i<30; i++) show(blue, 1000);
+        assert.equal(lightingRequests().length, 1, name + " must never restart on refresh");
+    }
+}
+globalThis.CanvasRefresh = 2;
+globalThis.PaletteTiming = "Live";
+initialize("Canvas");
+deferLighting = true;
+show(blue, 100);
+show(blue, 2500);
+assert.equal(lightingRequests().length, 1);
+lightingRequests()[0].complete(200, "true");
+show(blue, 1950);
+assert.equal(lightingRequests().length, 1);
+show(blue, 50);
+assert.equal(lightingRequests().length, 2);
+p.Shutdown();
 
 // A delayed lighting reply drops intermediate frames. No stale color replay.
 initialize("Canvas Wave");

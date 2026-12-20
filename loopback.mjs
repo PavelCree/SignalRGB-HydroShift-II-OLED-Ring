@@ -30,7 +30,7 @@ try {
  globalThis.RingMode='Canvas';
  globalThis.CanvasFPS=20;
  globalThis.PaletteTiming='Live';
- assert.equal(p.Version(),'2.5.0');
+ assert.equal(p.Version(),'2.5.1');
  async function waitForResponses(expected) {
    for(let i=0;i<100 && responses<expected;i++) await new Promise(r=>setTimeout(r,10));
    assert.equal(responses,expected);
@@ -50,6 +50,11 @@ try {
 
  assert.deepEqual(JSON.parse(calls[1][2]),expected);
  assert.match(logs[1],/Lighting HTTP 200/);
+ globalThis.CanvasRefresh=1;
+ await new Promise(r=>setTimeout(r,1050));
+ p.Render();
+ await waitForResponses(3);
+ assert.deepEqual(calls[2],calls[1], "resend the exact solid-blue request");
  for (const color of [[255,0,0],[0,255,0]]) {
    await new Promise(r=>setTimeout(r,550));
    sample=color;
@@ -102,6 +107,11 @@ try {
    const indices=Array.from({length:count},(_,i)=>Math.round(i*6/count));
    assert.deepEqual(rgb(payload),indices.map(index=>captured[index]));
  }
+ const beforeRefresh=calls.length;
+ await new Promise(r=>setTimeout(r,1050));
+ p.Render();
+ await new Promise(r=>setTimeout(r,100));
+ assert.equal(calls.length,beforeRefresh,"keep the active animation running");
  const breathing=await changeMode("Canvas Breathing");
  assert.equal(breathing.Mode,3);
  assert.equal(breathing.Setting.Brightness,100);

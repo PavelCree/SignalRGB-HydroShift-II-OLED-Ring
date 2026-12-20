@@ -67,7 +67,13 @@ Start with **Canvas Paint**, **Effect step** and **20** Canvas updates per secon
 
 Timing applies to the 12 multicolor Canvas effects. Two-color effects use both colors within one step, so **Full cycle** and **Effect step** are equivalent for them. The timed modes filter brief color flashes using recent Canvas samples. Blackout and the first lit sample after it bypass the hold.
 
-**Canvas updates per second** limits sampling and requests to 2–20 Hz. L-Connect response time can lower the effective rate. The plugin skips unchanged colors and keeps only one request in flight. L-Connect does not report animation position in the observed replies, so timing is approximate.
+**Canvas updates per second** limits sampling and requests to 2–20 Hz. L-Connect response time can lower the effective rate. The plugin keeps only one request in flight and skips unchanged animation palettes. L-Connect does not report animation position in the observed replies, so timing is approximate.
+
+### Keep a solid Canvas color in sync
+
+**Static Canvas refresh** resends the current color every 2 seconds in plain **Canvas** mode. This can restore a steady color if another lighting setting replaces it. Color changes still follow the normal update rate. Set the interval to **0** to disable periodic writes or choose **1–30** seconds.
+
+The refresh never resends animated effects, including Canvas Breathing. If unexpected colors persist, check L-Connect for thermal warnings and competing lighting sync settings. A refresh cannot identify the cause of an override.
 
 ## Compatibility
 
