@@ -55,9 +55,15 @@ SignalRGB samples the ring clockwise from the top. L-Connect decides where those
 
 The five **Native** modes send one lighting setting when selected. Their colors run independently of SignalRGB. **Prism Wave** and **Aurora Tide** are two extra variations on Wave and Tide. They follow the hue and brightness at the top of the ring, use a blue-green base for neutral colors and go dark on black.
 
+### Animation speed
+
+In the HydroShift device settings, choose **Animation speed** to control how fast L-Connect plays the ring effect. The five levels are **0**, **25**, **50**, **75** (default) and **100**. The lowest setting requests the slowest animation. Use **Paused** to stop sending lighting requests. Plain **Canvas** is static, so speed has no effect on it.
+
+For a slower Snooker effect, try **Canvas Snooker** at **50** with **Effect step**. Changing speed reapplies the effect once and may restart its animation. The plugin adjusts the timing estimates to match. **Canvas updates per second** separately limits how often SignalRGB sends colors. Only speed 75 has been confirmed in the Windows captures. If another level is rejected, select **Paused**, restore **75** and reselect the effect.
+
 ### Keep fast Canvas changes smooth
 
-Start with **Canvas Paint**, **Effect step** and **20** Canvas updates per second. If you want faster reactions, try **Canvas River** or **Live**.
+Start with **Canvas Paint**, **Effect step** and **20** Canvas updates per second. The times below assume animation speed **75**. If you want faster reactions, try **Canvas River** or **Live**.
 
 | Multicolor Canvas timing | Behavior |
 | --- | --- |
@@ -76,6 +82,8 @@ Timing applies to the 12 multicolor Canvas effects. Two-color effects use both c
 The refresh never resends animated effects, including Canvas Breathing. If unexpected colors persist, check L-Connect for thermal warnings and competing lighting sync settings. A refresh cannot identify the cause of an override.
 
 ## Compatibility
+
+SignalRGB loads the device photo from [Lian Li](https://lian-li.com/product/hs2-oled-curved/). The lighting connection stays local.
 
 The add-on looks for exactly one HydroShift II OLED Curved controller (`1CBE:A068`) through the local L-Connect 3 service on `127.0.0.1:11021`. It discovers the device path automatically. Other HydroShift models and multiple matching coolers are unsupported.
 

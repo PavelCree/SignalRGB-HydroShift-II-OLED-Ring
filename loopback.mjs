@@ -30,7 +30,7 @@ try {
  globalThis.RingMode='Canvas';
  globalThis.CanvasFPS=20;
  globalThis.PaletteTiming='Live';
- assert.equal(p.Version(),'2.5.1');
+ assert.equal(p.Version(),'2.6.0');
  async function waitForResponses(expected) {
    for(let i=0;i<100 && responses<expected;i++) await new Promise(r=>setTimeout(r,10));
    assert.equal(responses,expected);
@@ -134,6 +134,18 @@ try {
    assert.equal(payload.Setting.Speed,75);
    assert.equal(payload.Setting.IsReverseDirection,reverse);
  }
+ // Native animations should accept a speed-only update without discovery.
+ const beforeSpeed = calls.length;
+ globalThis.EffectSpeed = '50';
+ await new Promise(r=>setTimeout(r,100));
+ p.Render();
+ await waitForResponses(beforeSpeed+1);
+ assert.equal(calls.length,beforeSpeed+1);
+ const changed=JSON.parse(calls.at(-1)[2]);
+ assert.equal(changed.Mode,18);
+ assert.equal(changed.Setting.Speed,50);
+ assert.equal(changed.Setting.Colors,null);
+ globalThis.EffectSpeed = '75';
  // Generated palettes must preserve a saturated input, while black must stay black.
  globalThis.device.color=()=>sample;
  for(const [name,id,reverse] of [["Prism Wave",1,false],["Aurora Tide",7,null]]) {

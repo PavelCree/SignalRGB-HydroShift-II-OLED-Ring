@@ -1,7 +1,8 @@
 // HydroShift II OLED Curved 360. L-Connect owns both USB interfaces.
-/* global device, service, RingMode, CanvasFPS, CanvasRefresh, PaletteTiming, XMLHttpRequest */
+/* global device, service, RingMode, EffectSpeed, CanvasFPS, CanvasRefresh, PaletteTiming, XMLHttpRequest */
 export function Name() { return "HydroShift II OLED Curved - L-Connect Ring"; }
-export function Version() { return "2.5.1"; }
+export function Version() { return "2.6.0"; }
+export function ImageUrl() { return "https://lian-li.com/wp-content/uploads/2026/05/FF02.jpg"; }
 export function Publisher() { return "Community"; }
 export function Type() { return "network"; }
 export function Validate() { return true; }
@@ -16,8 +17,15 @@ export function Size() { return [25, 25]; }
 export function LedNames() { return points.map((_, i) => "Ring " + (i + 1)); }
 export function LedPositions() { return points; }
 export function ConflictingProcesses() { return []; }
-// Mode IDs from the Windows OLED enum. Step lengths are renderer estimates at
-// speed 75. Fixed two-color paths run one whole sequence per step.
+// Mode IDs from the Windows OLED enum. Fixed two-color paths run one whole
+// sequence per step. Frame durations are estimates from the OLED renderer.
+const frameMs = {"0": 77, "25": 66, "50": 55, "75": 44, "100": 33};
+function selectedSpeed() {
+    if (effects[mode].id === 2) return null;
+    const value = typeof EffectSpeed === "undefined" ? "75" : String(EffectSpeed);
+    return Object.prototype.hasOwnProperty.call(frameMs, value) ? Number(value) : 75;
+}
+
 const effects = {
     "Canvas": {id: 2},
     "Canvas Breathing": {id: 3},
@@ -47,6 +55,8 @@ export function ControllableParameters() {
     return [
         {property: "RingMode", label: "Ring output", type: "combobox",
             values: ["Paused"].concat(Object.keys(effects)), default: "Paused"},
+        {property: "EffectSpeed", label: "Animation speed", type: "combobox",
+            values: Object.keys(frameMs), default: "75"},
         {property: "CanvasFPS", label: "Canvas updates per second", type: "number",
             min: 2, max: 20, default: 20},
         {property: "PaletteTiming", label: "Multicolor Canvas timing", type: "combobox",
@@ -58,6 +68,7 @@ export function ControllableParameters() {
 
 // Announce one local bridge. No polling, LAN discovery or USB handle.
 export function DiscoveryService() {
+    this.IconUrl = ImageUrl();
     this.Initialize = function() {
         const bridge = {id: "hydroshift-curved-lconnect-local", name: Name()};
         if (!service.hasController(bridge.id)) service.addController(bridge);
@@ -73,6 +84,7 @@ let target = "";
 let pending = null;
 let failed = false;
 let lastColor = "";
+let lastSpeed = null;
 let lastAppliedAt = 0;
 let nextWrite = 0;
 let deadline = 0;
@@ -94,6 +106,7 @@ function reset() {
     target = "";
     failed = false;
     lastColor = "";
+    lastSpeed = null;
     lastAppliedAt = 0;
 }
 
@@ -244,7 +257,7 @@ function distance(a, b) {
     return total;
 }
 
-function timedPalette(current, now) {
+function timedPalette(current, now, speed) {
     const effect = effects[mode];
     const timing = typeof PaletteTiming === "undefined" ? "Effect step" : PaletteTiming;
     if (!effect.steps || timing === "Live" || !lastColor) {
@@ -258,7 +271,7 @@ function timedPalette(current, now) {
         return current;
     }
     const cycle = timing === "Full cycle" && effect.colors > 2 ? effect.colors : 1;
-    const interval = effect.steps * 44 * cycle;
+    const interval = effect.steps * frameMs[speed] * cycle;
     history = history.filter(entry => now - entry.at <= 250).slice(-2);
     history.push({at: now, pixels: current});
     const elapsed = now - paletteStart;
@@ -281,10 +294,14 @@ function sendColor() {
     if (sample.some(rgb => rgb.some(x => !Number.isFinite(x)))) return fail("Invalid canvas color");
     const fps = typeof CanvasFPS === "undefined" ? 20 : Math.max(2, Math.min(20, Number(CanvasFPS) || 20));
     nextWrite = now + Math.ceil(1000 / fps);
-    const pixels = timedPalette(sample, now);
+    const speed = selectedSpeed();
+    // A speed change must apply even when the sampled colors are unchanged.
+    // Wait for any in-flight request, then send only the latest selection.
+    if (speed !== lastSpeed) history = [];
+    const pixels = speed !== lastSpeed ? sample : timedPalette(sample, now, speed);
     if (!pixels) return;
     const key = effects[mode].native ? "native" : pixels.join(";");
-    if (lastColor === key) {
+    if (lastColor === key && speed === lastSpeed) {
         // Reapplying an animated setting can restart the effect. Only Static
         // has no playback position, including when its color is black.
         if (mode !== "Canvas") return;
@@ -295,7 +312,7 @@ function sendColor() {
     const id = effects[mode].id;
     const payload = {IgnoreApply: false, Mode: id, Setting: {
         Colors: effects[mode].native ? null : pixels.map(colorSetting), Brightness: 100,
-        Speed: id === 2 ? null : 75, IsReverseDirection: [0, 1, 9, 13, 15, 18].includes(id) ? false : null
+        Speed: speed, IsReverseDirection: [0, 1, 9, 13, 15, 18].includes(id) ? false : null
     }};
     post("Device&devicePath=" + target + "&type=SetLightingEffectSetting",
         JSON.stringify(payload), function(text, status) {
@@ -307,6 +324,7 @@ function sendColor() {
             paletteStart = pixels.every(rgb => rgb.every(v => v === 0)) ? null : lastAppliedAt;
             history = [];
             lastColor = key;
+            lastSpeed = speed;
         });
 }
 
@@ -323,7 +341,7 @@ export function Render() {
         }
         return;
     }
-    if (Date.now() < nextWrite || (effects[mode].native && lastColor)) return;
+    if (Date.now() < nextWrite || (effects[mode].native && lastColor && selectedSpeed() === lastSpeed)) return;
     if (target) return sendColor();
     post("SyncControllerList", "", function(text) {
         const controllers = JSON.parse(text);

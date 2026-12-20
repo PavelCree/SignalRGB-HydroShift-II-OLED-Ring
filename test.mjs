@@ -111,7 +111,7 @@ function initialize(mode = "Paused") {
 }
 
 assert.equal(p.Type(), "network");
-assert.equal(p.Version(), "2.5.1");
+assert.equal(p.Version(), "2.6.0");
 assert.deepEqual(parameters[0].values, [
     "Paused",
     "Canvas",
@@ -180,6 +180,8 @@ show(red, 50);
 assert.equal(lightingRequests().length, 3);
 
 const discovery = new p.DiscoveryService();
+assert.match(p.ImageUrl(), /^https:\/\/lian-li\.com\/wp-content\/uploads\/.*\.jpg$/);
+assert.equal(discovery.IconUrl, p.ImageUrl());
 discovery.Initialize();
 assert.deepEqual(added, [{
     id: "hydroshift-curved-lconnect-local",
@@ -630,4 +632,46 @@ controllers = {[path]: 17104896};
 show(blue, 30000);
 assert.equal(lightingRequests().length, 1);
 
-console.log("PASS 19 modes, generated palettes, recovery, timing, filtering, blackout, throttle, deduplication, target safety, cancellation, shutdown");
+assert.equal(globalThis.EffectSpeed, "75");
+const speeds = parameters.find(p => p.property === "EffectSpeed").values;
+assert.deepEqual(speeds, ["0", "25", "50", "75", "100"]);
+globalThis.PaletteTiming = "Full cycle";
+for (const name of parameters[0].values.filter(x => x !== "Paused")) {
+    initialize(name);
+    globalThis.EffectSpeed = "75";
+    show(blue, 100);
+    globalThis.EffectSpeed = "25";
+    show(blue, 100);
+    show(blue, 100);
+    const actual = lightingRequests().map(r => JSON.parse(r.body).Setting.Speed);
+    assert.deepEqual(actual, name === "Canvas" ? [null] : [75,25], name);
+}
+globalThis.PaletteTiming = "Effect step";
+for (const [speed, tick] of [["0",77],["25",66],["50",55],["75",44],["100",33]]) {
+    initialize("Canvas Snooker");
+    globalThis.EffectSpeed = speed;
+    show(blue, 100);
+    assert.equal(JSON.parse(lightingRequests()[0].body).Setting.Speed, Number(speed));
+    show(red, tick * 32 - 50);
+    assert.equal(lightingRequests().length, 1);
+    show(red, 50);
+    assert.equal(lightingRequests().length, 2);
+}
+initialize("Native Rainbow");
+globalThis.EffectSpeed = "75";
+deferLighting = true;
+show(blue, 100);
+globalThis.EffectSpeed = "25";
+show(blue, 100);
+assert.equal(lightingRequests().length, 1);
+globalThis.EffectSpeed = "100";
+lightingRequests()[0].complete(200, "true");
+deferLighting = false;
+show(blue, 100);
+assert.deepEqual(lightingRequests().map(r=>JSON.parse(r.body).Setting.Speed), [75,100]);
+initialize("Canvas Snooker");
+globalThis.EffectSpeed = "bad";
+show(blue, 100);
+assert.equal(JSON.parse(lightingRequests()[0].body).Setting.Speed,75);
+
+console.log("PASS speed changes, Snooker timing, 19 modes, generated palettes, recovery, timing, filtering, blackout, throttle, deduplication, target safety, cancellation, shutdown");
