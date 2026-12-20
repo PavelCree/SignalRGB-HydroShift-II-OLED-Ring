@@ -82,7 +82,8 @@ globalThis.service = {
 
 const source = readFileSync(new URL("./HydroShiftRing.js", import.meta.url));
 const p = await import("data:text/javascript;base64," + source.toString("base64"));
-for (const spec of p.ControllableParameters()) globalThis[spec.property] = spec.default;
+const parameters = p.ControllableParameters();
+for (const spec of parameters) globalThis[spec.property] = spec.default;
 
 function advance(ms = 1000) {
     now += ms;
@@ -108,6 +109,16 @@ function initialize(mode = "Paused") {
 }
 
 assert.equal(p.Type(), "network");
+assert.equal(p.Version(), "2.2.0");
+assert.deepEqual(parameters[0].values, [
+    "Paused",
+    "Test cyan once",
+    "Canvas",
+    "Test Wave once",
+    "Canvas Paint",
+    "Canvas Wave",
+    "Canvas Tide",
+]);
 const discovery = new p.DiscoveryService();
 discovery.Initialize();
 assert.deepEqual(added, [{
@@ -228,6 +239,9 @@ p.Render();
 payload = JSON.parse(lightingRequests().at(-1).body);
 assert.equal(payload.Setting.Colors.length, 1, "switching back to Canvas must restore one-color output");
 assert.deepEqual((({R, G, B}) => [R, G, B])(payload.Setting.Colors[0]), canvasColor);
+assert.equal(payload.Setting.Brightness, 100);
+assert.equal(payload.Setting.Speed, null);
+assert.equal(payload.Setting.IsReverseDirection, null);
 
 initialize("Canvas");
 canvasColor = [12, 34, 56];
