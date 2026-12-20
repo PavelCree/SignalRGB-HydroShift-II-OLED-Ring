@@ -1,7 +1,7 @@
 // HydroShift II OLED Curved 360. L-Connect owns both USB interfaces.
 /* global device, service, RingMode, CanvasFPS, PaletteTiming, XMLHttpRequest */
 export function Name() { return "HydroShift II OLED Curved - L-Connect Ring"; }
-export function Version() { return "2.4.0"; }
+export function Version() { return "2.5.0"; }
 export function Publisher() { return "Community"; }
 export function Type() { return "network"; }
 export function Validate() { return true; }
@@ -19,9 +19,8 @@ export function ConflictingProcesses() { return []; }
 // Mode IDs from the Windows OLED enum. Step lengths are renderer estimates at
 // speed 75. Fixed two-color paths run one whole sequence per step.
 const effects = {
-    "Test cyan once": {id: 2, once: true},
     "Canvas": {id: 2},
-    "Test Wave once": {id: 1, once: true},
+    "Canvas Breathing": {id: 3},
     "Canvas Paint": {id: 5, colors: 6, steps: 18},
     "Canvas Wave": {id: 1, colors: 6, steps: 48},
     "Canvas Tide": {id: 7, colors: 6, steps: 18},
@@ -35,7 +34,13 @@ const effects = {
     "Canvas Hourglass": {id: 16, colors: 4, steps: 97},
     "Canvas Electric Current": {id: 17, colors: 4, steps: 40},
     "Prism Wave": {id: 1, offsets: [0, 60, 120, 180, 240, 300]},
-    "Aurora Tide": {id: 7, offsets: [-48, -24, 0, 24, 48, 72]}
+    "Aurora Tide": {id: 7, offsets: [-48, -24, 0, 24, 48, 72]},
+    // L-Connect generates these animations without a supplied palette.
+    "Native Rainbow": {id: 0, native: true},
+    "Native Rainbow Morph": {id: 4, native: true},
+    "Native Bullet Stack": {id: 13, native: true},
+    "Native Twinkle": {id: 14, native: true},
+    "Native Rainbow Wave": {id: 18, native: true}
 };
 
 export function ControllableParameters() {
@@ -68,19 +73,21 @@ let failed = false;
 let lastColor = "";
 let nextWrite = 0;
 let deadline = 0;
-let replies = 0;
-let lastReport = 0;
+let retryIndex = 0;
+const retryDelays = [2000, 5000, 10000, 30000];
 let paletteStart = 0;
 let history = [];
 
 function reset() {
     const old = pending;
     pending = null;
-    if (old && typeof old.abort === "function") old.abort();
+    if (old && typeof old.abort === "function") {
+        try { old.abort(); } catch (_) { /* Late callbacks are ignored by identity. */ }
+    }
     paletteStart = 0;
     history = [];
-    replies = 0;
-    lastReport = 0;
+    nextWrite = 0;
+    retryIndex = 0;
     target = "";
     failed = false;
     lastColor = "";
@@ -90,8 +97,7 @@ export function Initialize() {
     reset();
     active = true;
     mode = "";
-    nextWrite = 0;
-    device.log("L-Connect Ring 2.4.0 | local HTTP | Canvas palette timing | USB disabled");
+    device.log("L-Connect Ring " + Version() + " | local L-Connect 3 service");
 }
 
 export function Shutdown() {
@@ -102,6 +108,19 @@ export function Shutdown() {
 function fail(reason) {
     failed = true;
     device.log("Ring paused: " + reason + ". Select Paused, then retry.");
+}
+
+// Startup order and service restarts are transient. Rediscover before sending
+// the latest sample. Never retry a rejected payload or an ambiguous controller.
+function reconnect(reason) {
+    const attempt = retryIndex;
+    reset();
+    const delay = retryDelays[Math.min(attempt, retryDelays.length - 1)];
+    retryIndex = attempt + 1;
+    nextWrite = Date.now() + delay;
+    if (attempt < retryDelays.length) {
+        device.log(reason + ". Retrying in " + delay / 1000 + " s.");
+    }
 }
 
 function post(action, body, callback) {
@@ -117,10 +136,11 @@ function post(action, body, callback) {
             if (req.readyState !== 4 || pending !== req) return;
             pending = null;
             if (!active || RingMode !== sentMode) return;
-            if (req.status < 200 || req.status >= 300 || !req.status) {
-                fail(label + " HTTP " + req.status + " (check L-Connect)");
-                return;
+            const status = Number(req.status);
+            if (!status || status === 408 || status === 429 || status >= 500) {
+                return reconnect(label + " unavailable (HTTP " + status + ")");
             }
+            if (status < 200 || status >= 300) return fail(label + " HTTP " + status);
             try {
                 callback(req.responseText, req.status);
             } catch (_) {
@@ -130,7 +150,7 @@ function post(action, body, callback) {
         req.send(body);
     } catch (_) {
         pending = null;
-        fail(label + " request unavailable");
+        reconnect(label + " request unavailable");
     }
 }
 
@@ -168,6 +188,7 @@ function rejected(text) {
 
 function samplePoint(point) {
     const sample = device.color(point[0], point[1]);
+    if (!sample || sample.length < 3) throw new Error("Missing Canvas sample");
     return [0, 1, 2].map(i => Math.max(0, Math.min(255, Math.round(sample[i]))));
 }
 
@@ -194,10 +215,7 @@ function accentPalette([r, g, b], offsets) {
 }
 
 function frame() {
-    if (mode === "Test cyan once") return [[0, 255, 255]];
-    if (mode === "Test Wave once") {
-        return [[255, 0, 0], [0, 255, 0], [0, 0, 255], [255, 255, 0], [0, 255, 255], [255, 0, 255]];
-    }
+    if (effects[mode].native) return [];
     const offsets = effects[mode].offsets;
     if (offsets) return accentPalette(samplePoint(points[0]), offsets);
     const count = effects[mode].colors || 1;
@@ -254,37 +272,26 @@ function timedPalette(current, now) {
 function sendColor() {
     const now = Date.now();
     if (now < nextWrite) return;
-    const sample = frame();
+    let sample;
+    try { sample = frame(); } catch (_) { return fail("Canvas unavailable"); }
     if (sample.some(rgb => rgb.some(x => !Number.isFinite(x)))) return fail("Invalid canvas color");
     const fps = typeof CanvasFPS === "undefined" ? 20 : Math.max(2, Math.min(20, Number(CanvasFPS) || 20));
     nextWrite = now + Math.ceil(1000 / fps);
     const pixels = timedPalette(sample, now);
     if (!pixels) return;
-    const key = pixels.join(";");
-    const summary = (pixels.length === 1 ? "RGB " : "palette ") + key;
-    if (lastColor === key) {
-        if (!effects[mode].once && Date.now() - lastReport >= 15000) {
-            device.log("Canvas unchanged " + summary + ". Check the ring position in Layouts.");
-            lastReport = Date.now();
-        }
-        return;
-    }
+    const key = effects[mode].native ? "native" : pixels.join(";");
+    if (lastColor === key) return;
     const id = effects[mode].id;
     const payload = {IgnoreApply: false, Mode: id, Setting: {
-        Colors: pixels.map(colorSetting), Brightness: 100,
-        Speed: id === 2 ? null : 75, IsReverseDirection: [1, 9, 15].includes(id) ? false : null
+        Colors: effects[mode].native ? null : pixels.map(colorSetting), Brightness: 100,
+        Speed: id === 2 ? null : 75, IsReverseDirection: [0, 1, 9, 13, 15, 18].includes(id) ? false : null
     }};
     post("Device&devicePath=" + target + "&type=SetLightingEffectSetting",
         JSON.stringify(payload), function(text, status) {
             const result = String(text || "").trim();
             if (rejected(result)) return fail("L-Connect rejected lighting");
-            replies++;
-            if (replies <= 3 || Date.now() - lastReport >= 15000) {
-                const kind = !result ? "empty" : /^true$/i.test(result) ? "true" : "unverified";
-                device.log(mode + " " + summary + " | Lighting HTTP " + status +
-                    " | reply " + kind + " | updates " + replies);
-                lastReport = Date.now();
-            }
+            if (!lastColor) device.log(mode + " | Lighting HTTP " + status);
+            retryIndex = 0;
             paletteStart = pixels.every(rgb => rgb.every(v => v === 0)) ? null : Date.now();
             history = [];
             lastColor = key;
@@ -300,16 +307,20 @@ export function Render() {
     if (failed || !Object.prototype.hasOwnProperty.call(effects, mode)) return;
     if (pending) {
         if (Date.now() >= deadline) {
-            reset();
-            fail("Local request timed out");
+            reconnect("Local request timed out");
         }
         return;
     }
-    if (Date.now() < nextWrite || (effects[mode].once && lastColor)) return;
+    if (Date.now() < nextWrite || (effects[mode].native && lastColor)) return;
     if (target) return sendColor();
     post("SyncControllerList", "", function(text) {
-        const paths = Object.keys(JSON.parse(text)).filter(path =>
+        const controllers = JSON.parse(text);
+        if (!controllers || typeof controllers !== "object" || Array.isArray(controllers)) {
+            return fail("Unexpected L-Connect discovery response");
+        }
+        const paths = Object.keys(controllers).filter(path =>
             /usb#vid_1cbe&pid_a068#/i.test(path) && /^[ -~]+$/.test(path));
+        if (!paths.length) return reconnect("Waiting for HydroShift II OLED Curved");
         if (paths.length !== 1) return fail("Expected one 1CBE:A068 controller, found " + paths.length);
         target = encodePath(paths[0]);
         sendColor();

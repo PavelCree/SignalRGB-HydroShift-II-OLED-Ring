@@ -111,12 +111,11 @@ function initialize(mode = "Paused") {
 }
 
 assert.equal(p.Type(), "network");
-assert.equal(p.Version(), "2.4.0");
+assert.equal(p.Version(), "2.5.0");
 assert.deepEqual(parameters[0].values, [
     "Paused",
-    "Test cyan once",
     "Canvas",
-    "Test Wave once",
+    "Canvas Breathing",
     "Canvas Paint",
     "Canvas Wave",
     "Canvas Tide",
@@ -131,6 +130,11 @@ assert.deepEqual(parameters[0].values, [
     "Canvas Electric Current",
     "Prism Wave",
     "Aurora Tide",
+    "Native Rainbow",
+    "Native Rainbow Morph",
+    "Native Bullet Stack",
+    "Native Twinkle",
+    "Native Rainbow Wave",
 ]);
 assert.equal(globalThis.PaletteTiming, "Effect step");
 function show(color, elapsed) {
@@ -187,7 +191,8 @@ initialize();
 p.Render();
 assert.equal(requests.length, 0, "Paused must not make HTTP requests");
 
-RingMode = "Test cyan once";
+RingMode = "Canvas";
+canvasColor = [0,255,255];
 advance();
 p.Render();
 assert.equal(requests[0].method, "POST");
@@ -220,7 +225,7 @@ assert.deepEqual(JSON.parse(requests[1].body), {
 });
 advance();
 p.Render();
-assert.equal(lightingRequests().length, 1, "test color must be single-shot");
+assert.equal(lightingRequests().length, 1, "unchanged cyan should not be resent");
 
 const ringPositions = p.LedPositions();
 assert.deepEqual(p.Size(), [25, 25]);
@@ -228,7 +233,9 @@ assert.equal(ringPositions.length, 6);
 assert.equal(new Set(ringPositions.map(point => point.join(","))).size, 6);
 assert.ok(ringPositions.every(([x, y]) => x >= 0 && x < 25 && y >= 0 && y < 25));
 
-initialize("Test Wave once");
+initialize("Canvas Wave");
+const rainbow = [[255,0,0],[0,255,0],[0,0,255],[255,255,0],[0,255,255],[255,0,255]];
+canvasPixels = new Map(ringPositions.map((point, i) => [point.join(","), rainbow[i]]));
 advance();
 p.Render();
 let payload = JSON.parse(lightingRequests().at(-1).body);
@@ -246,14 +253,25 @@ assert.equal(payload.Setting.Speed, 75);
 assert.equal(payload.Setting.IsReverseDirection, false);
 advance();
 p.Render();
-assert.equal(lightingRequests().length, 1, "wave test pattern must be single-shot");
+assert.equal(lightingRequests().length, 1, "unchanged Wave palette should not be resent");
 
 const frame = ringPositions.map((_, index) => [index, 255 - index, index * 7 % 256]);
 canvasPixels = new Map(ringPositions.map((point, index) => [point.join(","), frame[index]]));
-for (const [canvasMode, effectMode, reverse] of [
+const opposite = [0, 3];
+const four = [0, 2, 3, 5];
+for (const [canvasMode, effectMode, reverse, indices = [0, 1, 2, 3, 4, 5]] of [
     ["Canvas Paint", 5, null],
     ["Canvas Wave", 1, false],
     ["Canvas Tide", 7, null],
+    ["Canvas Runway", 6, null, opposite],
+    ["Canvas Blow Up", 8, null],
+    ["Canvas Meteor", 9, false],
+    ["Canvas Snooker", 10, null],
+    ["Canvas Mixing", 11, null, opposite],
+    ["Canvas Ping Pong", 12, null],
+    ["Canvas River", 15, false, opposite],
+    ["Canvas Hourglass", 16, null, four],
+    ["Canvas Electric Current", 17, null, four],
 ]) {
     sampledPoints.length = 0;
     initialize(canvasMode);
@@ -261,8 +279,8 @@ for (const [canvasMode, effectMode, reverse] of [
     p.Render();
     payload = JSON.parse(lightingRequests().at(-1).body);
     assert.equal(payload.Mode, effectMode, canvasMode);
-    assert.deepEqual(sampledPoints, ringPositions, canvasMode + " must sample exported positions in order");
-    assert.deepEqual(payload.Setting.Colors.map(({R, G, B}) => [R, G, B]), frame);
+    assert.deepEqual(sampledPoints, indices.map(i => ringPositions[i]), canvasMode);
+    assert.deepEqual(payload.Setting.Colors.map(({R, G, B}) => [R, G, B]), indices.map(i => frame[i]));
     assert.equal(payload.Setting.Brightness, 100);
     assert.equal(payload.Setting.Speed, 75);
     assert.equal(payload.Setting.IsReverseDirection, reverse);
@@ -317,7 +335,7 @@ assert.equal(lightingRequests().length, 2, "unchanged canvas color must be dedup
 
 advance(15000);
 p.Render();
-assert.match(logs.at(-1), /Canvas unchanged RGB 90,80,70/);
+assert.doesNotMatch(logs.at(-1), /Canvas unchanged/);
 assert.equal(lightingRequests().length, 2);
 
 // A delayed lighting reply drops intermediate frames. No stale color replay.
@@ -375,7 +393,8 @@ for (const [mode, id] of [["Prism Wave", 1], ["Aurora Tide", 7]]) {
 
 // A settings endpoint can return a numeric code or a settings object on HTTP 200.
 for (const reply of ["1", '{"Mode":2}', '"OK"', "true", ""]) {
-    initialize("Test cyan once");
+    initialize("Canvas");
+    canvasColor = [0,255,255];
     lightingReply = reply;
     advance();
     p.Render();
@@ -485,4 +504,81 @@ for (const request of requests) {
     assert.equal(request.async, true);
 }
 
-console.log("PASS network discovery, step and cycle timing, transient filtering, blackout, one-shots, canvas modes/throttle/dedup, target safety, cancellation, failures, shutdown");
+for (const name of ["Test cyan once", "Test Wave once", "invalid"]) {
+    initialize(name);
+    advance();
+    p.Render();
+    assert.equal(requests.length, 0, "obsolete saved modes must stay idle");
+}
+
+for (const [name, id, reverse] of [
+    ["Rainbow", 0, false], ["Rainbow Morph", 4, null], ["Bullet Stack", 13, false],
+    ["Twinkle", 14, null], ["Rainbow Wave", 18, false]
+]) {
+    initialize("Native " + name);
+    sampledPoints.length = 0;
+    show(red, 1000);
+    show(blue, 5000);
+    assert.equal(sampledPoints.length, 0);
+    assert.equal(lightingRequests().length, 1);
+    assert.deepEqual(JSON.parse(lightingRequests()[0].body), {
+        IgnoreApply: false, Mode: id,
+        Setting: {Colors: null, Brightness: 100, Speed: 75, IsReverseDirection: reverse}
+    });
+}
+initialize("Canvas Breathing");
+show(red, 1000);
+const breathing = JSON.parse(lightingRequests()[0].body);
+assert.equal(breathing.Mode, 3);
+assert.equal(breathing.Setting.Speed, 75);
+assert.equal(breathing.Setting.Colors.length, 1);
+assert.equal(breathing.Setting.Colors[0].R, 255);
+
+initialize("Canvas");
+discoveryStatus = 0;
+show(red, 10);
+show(blue, 1999);
+assert.equal(requests.length, 1);
+discoveryStatus = 200;
+show(green, 1);
+assert.equal(lightingRequests().length, 1);
+assert.equal(JSON.parse(lightingRequests()[0].body).Setting.Colors[0].G, 255);
+lightingStatus = 503;
+show(red, 100);
+lightingStatus = 200;
+show(blue, 2000);
+assert.equal(requests.filter(req => req.url.endsWith("SyncControllerList")).length, 3);
+assert.equal(JSON.parse(lightingRequests().at(-1).body).Setting.Colors[0].B, 255);
+
+initialize("Canvas");
+deferLighting = true;
+show(red, 100);
+const stale = lightingRequests()[0];
+show(red, 4000);
+assert.ok(stale.aborted);
+stale.complete(200, "true");
+deferLighting = false;
+show(red, 2000);
+assert.equal(lightingRequests().length, 2, "timeout must rediscover and restore the current color");
+initialize("Canvas");
+controllers = {};
+show(red, 100);
+RingMode = "Paused";
+show(red, 10000);
+assert.equal(requests.length, 1, "pause cancels pending recovery");
+
+initialize("Canvas");
+controllers = {};
+show(red, 100);
+for (const delay of [2000, 5000, 10000, 30000, 30000]) {
+    const attempts = requests.length;
+    show(red, delay - 1);
+    assert.equal(requests.length, attempts);
+    show(red, 1);
+    assert.equal(requests.length, attempts + 1);
+}
+controllers = {[path]: 17104896};
+show(blue, 30000);
+assert.equal(lightingRequests().length, 1);
+
+console.log("PASS 19 modes, generated palettes, recovery, timing, filtering, blackout, throttle, deduplication, target safety, cancellation, shutdown");

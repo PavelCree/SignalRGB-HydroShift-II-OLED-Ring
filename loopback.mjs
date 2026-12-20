@@ -15,6 +15,7 @@ try {
  assert.ok(!js.includes('127.0.0.1:11021'));
  const p=await import("data:text/javascript;base64,"+Buffer.from(js).toString("base64"));
  const logs=[];
+ let responses=0;
  let sample=[0,0,255];
  globalThis.device={log:s=>logs.push(s),color:()=>sample};
  globalThis.XMLHttpRequest=class {
@@ -23,14 +24,19 @@ try {
   async send(body){
     const res=await fetch(this.url,{method:this.method,headers:this.headers,body});
     this.status=res.status;this.responseText=await res.text();this.readyState=4;this.onreadystatechange();
+    responses++;
   }
  };
  globalThis.RingMode='Canvas';
  globalThis.CanvasFPS=20;
  globalThis.PaletteTiming='Live';
- assert.equal(p.Version(),'2.4.0');
+ assert.equal(p.Version(),'2.5.0');
+ async function waitForResponses(expected) {
+   for(let i=0;i<100 && responses<expected;i++) await new Promise(r=>setTimeout(r,10));
+   assert.equal(responses,expected);
+ }
  p.Initialize();p.Render();
- for(let i=0;i<100 && logs.length<2;i++) await new Promise(r=>setTimeout(r,10));
+ await waitForResponses(2);
  assert.equal(calls.length,2);
  assert.deepEqual(calls[0],['POST','/?action=SyncControllerList','']);
  assert.equal(calls[1][0],'POST');
@@ -44,36 +50,31 @@ try {
 
  assert.deepEqual(JSON.parse(calls[1][2]),expected);
  assert.match(logs[1],/Lighting HTTP 200/);
- for (const [index, color] of [[255,0,0],[0,255,0]].entries()) {
+ for (const color of [[255,0,0],[0,255,0]]) {
    await new Promise(r=>setTimeout(r,550));
    sample=color;
+   const count=calls.length;
+   const completed=responses;
    p.Render();
-   for(let i=0;i<100 && logs.length<3+index;i++) await new Promise(r=>setTimeout(r,10));
-   assert.equal(calls.length,3+index);
+   await waitForResponses(completed+1);
+   assert.equal(calls.length,count+1);
    const {R,G,B}=JSON.parse(calls.at(-1)[2]).Setting.Colors[0];
    assert.deepEqual([R,G,B],color);
-   assert.match(logs.at(-1),/Lighting HTTP 200/);
  }
  // Exercise the captured palette modes over real loopback requests.
  async function changeMode(mode) {
    const count = calls.length;
-   await new Promise(r=>setTimeout(r,550));
+   const completed=responses;
+   await new Promise(r=>setTimeout(r,100));
    globalThis.RingMode = mode;
    p.Render();
-   for(let i=0;i<100 && !logs.some(s=>s.startsWith(mode+" "));i++) {
-     await new Promise(r=>setTimeout(r,10));
-   }
+   await waitForResponses(completed+2);
    assert.equal(calls.length,count+2);
    assert.equal(calls.at(-1)[1],calls[1][1]);
+   assert.ok(logs.some(s=>s.startsWith(mode+" ") && /Lighting HTTP 200/.test(s)));
    return JSON.parse(calls.at(-1)[2]);
  }
  const rgb = payload => payload.Setting.Colors.map(c=>[c.R,c.G,c.B]);
- const trial = await changeMode("Test Wave once");
- assert.equal(trial.Mode,1);
- assert.equal(trial.Setting.IsReverseDirection,false);
- assert.equal(trial.Setting.Speed,75);
- assert.deepEqual(rgb(trial),[[255,0,0],[0,255,0],[0,0,255],[255,255,0],[0,255,255],[255,0,255]]);
- globalThis.device.color=(x,y)=>[x,y,128];
  const palettes = [
    ["Wave",1,6,false],
    ["Paint",5,6,null],
@@ -89,6 +90,9 @@ try {
    ["Electric Current",17,4,null],
  ];
  const positions=p.LedPositions();
+ const captured=[[255,0,0],[0,255,0],[0,0,255],[255,255,0],[0,255,255],[255,0,255]];
+ const capturedByPoint=new Map(positions.map((point,index)=>[point.join(','),captured[index]]));
+ globalThis.device.color=(x,y)=>capturedByPoint.get([x,y].join(','));
  for(const [name,id,count,reverse] of palettes) {
    const payload = await changeMode("Canvas "+name);
    assert.equal(payload.Mode,id);
@@ -96,7 +100,29 @@ try {
    assert.equal(payload.Setting.Speed,75);
    assert.equal(payload.Setting.IsReverseDirection,reverse);
    const indices=Array.from({length:count},(_,i)=>Math.round(i*6/count));
-   assert.deepEqual(rgb(payload),indices.map(index=>[...positions[index],128]));
+   assert.deepEqual(rgb(payload),indices.map(index=>captured[index]));
+ }
+ const breathing=await changeMode("Canvas Breathing");
+ assert.equal(breathing.Mode,3);
+ assert.equal(breathing.Setting.Brightness,100);
+ assert.equal(breathing.Setting.Speed,75);
+ assert.equal(breathing.Setting.IsReverseDirection,null);
+ assert.deepEqual(rgb(breathing),[captured[0]]);
+
+ const nativeModes = [
+   ["Native Rainbow",0,false],
+   ["Native Rainbow Morph",4,null],
+   ["Native Bullet Stack",13,false],
+   ["Native Twinkle",14,null],
+   ["Native Rainbow Wave",18,false],
+ ];
+ for(const [name,id,reverse] of nativeModes) {
+   const payload=await changeMode(name);
+   assert.equal(payload.Mode,id);
+   assert.equal(payload.Setting.Colors,null);
+   assert.equal(payload.Setting.Brightness,100);
+   assert.equal(payload.Setting.Speed,75);
+   assert.equal(payload.Setting.IsReverseDirection,reverse);
  }
  // Generated palettes must preserve a saturated input, while black must stay black.
  globalThis.device.color=()=>sample;
@@ -112,12 +138,13 @@ try {
    assert.ok(new Set(colors.map(color=>color.join(','))).size>1,name+' must generate distinct colors');
 
    const count=calls.length;
+   const completed=responses;
    sample=[0,0,0];
    await new Promise(r=>setTimeout(r,100));
    p.Render();
-   for(let i=0;i<100 && calls.length<count+1;i++) await new Promise(r=>setTimeout(r,10));
+   await waitForResponses(completed+1);
    assert.equal(calls.length,count+1,name+' must allow a rapid re-render at 20 FPS');
    assert.deepEqual(rgb(JSON.parse(calls.at(-1)[2])),Array(6).fill([0,0,0]));
  }
- console.log('PASS loopback discovery, Static, Wave test, 12 Canvas and two generated palettes, 20 FPS re-render');
+ console.log('PASS loopback discovery, Static, 12 Canvas, Breathing, native and generated palettes, 20 FPS re-render');
 }finally{server.close()}
