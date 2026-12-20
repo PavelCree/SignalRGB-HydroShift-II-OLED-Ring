@@ -111,7 +111,7 @@ function initialize(mode = "Paused") {
 }
 
 assert.equal(p.Type(), "network");
-assert.equal(p.Version(), "2.6.0");
+assert.equal(p.Version(), "2.6.1");
 assert.deepEqual(parameters[0].values, [
     "Paused",
     "Canvas",
@@ -180,8 +180,22 @@ show(red, 50);
 assert.equal(lightingRequests().length, 3);
 
 const discovery = new p.DiscoveryService();
-assert.match(p.ImageUrl(), /^https:\/\/lian-li\.com\/wp-content\/uploads\/.*\.jpg$/);
-assert.equal(discovery.IconUrl, p.ImageUrl());
+assert.match(discovery.IconUrl, /^data:image\/png;base64,/);
+const icon = discovery.IconUrl.split(",")[1];
+const png = Buffer.from(icon, "base64");
+assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+assert.equal(png.readUInt32BE(16), 300);
+assert.equal(png.readUInt32BE(20), 300);
+assert.equal(png.subarray(-8, -4).toString(), "IEND");
+let tile;
+device.setImageFromBase64 = data => { tile = data; };
+initialize();
+assert.equal(tile, icon, "device image uses raw PNG base64");
+device.setImageFromBase64 = () => { throw Error("image unavailable"); };
+initialize("Canvas");
+show(blue, 100);
+assert.equal(lightingRequests().length, 1, "an image error must not stop lighting");
+delete device.setImageFromBase64;
 discovery.Initialize();
 assert.deepEqual(added, [{
     id: "hydroshift-curved-lconnect-local",

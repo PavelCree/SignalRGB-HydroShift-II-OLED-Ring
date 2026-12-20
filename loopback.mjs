@@ -30,7 +30,7 @@ try {
  globalThis.RingMode='Canvas';
  globalThis.CanvasFPS=20;
  globalThis.PaletteTiming='Live';
- assert.equal(p.Version(),'2.6.0');
+ assert.equal(p.Version(),'2.6.1');
  async function waitForResponses(expected) {
    for(let i=0;i<100 && responses<expected;i++) await new Promise(r=>setTimeout(r,10));
    assert.equal(responses,expected);
