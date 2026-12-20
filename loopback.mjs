@@ -51,7 +51,7 @@ try {
    assert.deepEqual([R,G,B],color);
    assert.match(logs.at(-1),/Lighting HTTP 200/);
  }
- // Exercise both opt-in modes over real loopback requests.
+ // Exercise the captured palette modes over real loopback requests.
  async function changeMode(mode) {
    const count = calls.length;
    await new Promise(r=>setTimeout(r,550));
@@ -62,12 +62,21 @@ try {
    }
    assert.equal(calls.length,count+2);
    assert.equal(calls.at(-1)[1],calls[1][1]);
-   return JSON.parse(calls.at(-1)[2]).Setting.Colors.map(c=>[c.R,c.G,c.B]);
+   return JSON.parse(calls.at(-1)[2]);
  }
- const trial = await changeMode("Test 35 once");
- assert.equal(trial.length,35);
- assert.deepEqual([trial[0],trial[12],trial[24]],[[255,0,0],[0,255,0],[0,0,255]]);
+ const rgb = payload => payload.Setting.Colors.map(c=>[c.R,c.G,c.B]);
+ const trial = await changeMode("Test Wave once");
+ assert.equal(trial.Mode,1);
+ assert.equal(trial.Setting.IsReverseDirection,false);
+ assert.equal(trial.Setting.Speed,75);
+ assert.deepEqual(rgb(trial),[[255,0,0],[0,255,0],[0,0,255],[255,255,0],[0,255,255],[255,0,255]]);
  globalThis.device.color=(x,y)=>[x,y,128];
- assert.deepEqual(await changeMode("Canvas 35"),p.LedPositions().map(([x,y])=>[x,y,128]));
- console.log('PASS loopback discovery, single-color sync, three sections and 35 spatial samples');
+ for(const [name,id] of [["Paint",5],["Wave",1],["Tide",7]]) {
+   const payload = await changeMode("Canvas "+name);
+   assert.equal(payload.Mode,id);
+   assert.equal(payload.Setting.Speed,75);
+   assert.equal(payload.Setting.IsReverseDirection,id===1?false:null);
+   assert.deepEqual(rgb(payload),p.LedPositions().map(([x,y])=>[x,y,128]));
+ }
+ console.log('PASS loopback discovery, Static, Wave test, Paint/Wave/Tide canvas palettes');
 }finally{server.close()}
