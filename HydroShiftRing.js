@@ -1,18 +1,24 @@
 // HydroShift II OLED Curved 360. L-Connect owns both USB interfaces.
 /* global device, service, RingMode, XMLHttpRequest */
 export function Name() { return "HydroShift II OLED Curved - L-Connect Ring"; }
-export function Version() { return "2.0.1"; }
+export function Version() { return "2.1.0"; }
 export function Publisher() { return "Community"; }
 export function Type() { return "network"; }
 export function Validate() { return true; }
 export function SubdeviceController() { return false; }
-export function Size() { return [1, 1]; }
-export function LedNames() { return ["Whole ring"]; }
-export function LedPositions() { return [[0, 0]]; }
+// Logical order starts at 12 o'clock. Physical orientation is unverified.
+const points = [];
+for (let i = 0; i < 35; i++) {
+    const angle = 2 * Math.PI * i / 35;
+    points.push([12 + Math.round(12 * Math.sin(angle)), 12 - Math.round(12 * Math.cos(angle))]);
+}
+export function Size() { return [25, 25]; }
+export function LedNames() { return points.map((_, i) => "Ring " + (i + 1)); }
+export function LedPositions() { return points; }
 export function ConflictingProcesses() { return []; }
 export function ControllableParameters() {
     return [{property: "RingMode", label: "Ring output", type: "combobox",
-        values: ["Paused", "Test cyan once", "Canvas"], default: "Paused"}];
+        values: ["Paused", "Test cyan once", "Canvas", "Test 35 once", "Canvas 35"], default: "Paused"}];
 }
 
 // Announce one local bridge. No polling, LAN discovery or USB handle.
@@ -53,7 +59,7 @@ export function Initialize() {
     active = true;
     mode = "";
     nextWrite = 0;
-    device.log("L-Connect Ring 2.0.1 | local HTTP | one color | USB disabled");
+    device.log("L-Connect Ring 2.1.0 | local HTTP | optional 35-color test | USB disabled");
 }
 
 export function Shutdown() {
@@ -128,24 +134,43 @@ function rejected(text) {
     }
 }
 
+function oneShot() {
+    return mode === "Test cyan once" || mode === "Test 35 once";
+}
+
+function samplePoint(point) {
+    const sample = device.color(point[0], point[1]);
+    return [0, 1, 2].map(i => Math.max(0, Math.min(255, Math.round(sample[i]))));
+}
+
+function frame() {
+    if (mode === "Test cyan once") return [[0, 255, 255]];
+    if (mode === "Test 35 once") {
+        return points.map((_, i) => i < 12 ? [255, 0, 0] : i < 24 ? [0, 255, 0] : [0, 0, 255]);
+    }
+    if (mode === "Canvas 35") return points.map(samplePoint);
+    return [samplePoint(points[0])];
+}
+
+function colorSetting([R, G, B]) {
+    return {ColorContext: null, A: 255, R, G, B, ScA: 1, ScR: linear(R), ScG: linear(G), ScB: linear(B)};
+}
+
 function sendColor() {
-    const test = mode === "Test cyan once";
-    const sample = test ? [0, 255, 255] : device.color(0, 0);
-    const rgb = [0, 1, 2].map(i => Math.max(0, Math.min(255, Math.round(sample[i]))));
-    if (rgb.some(x => !Number.isFinite(x))) return fail("Invalid canvas color");
-    const key = rgb.join(",");
+    const pixels = frame();
+    if (pixels.some(rgb => rgb.some(x => !Number.isFinite(x)))) return fail("Invalid canvas color");
+    const key = pixels.join(";");
+    const summary = pixels.length === 1 ? "RGB " + key : "35 colors, first RGB " + pixels[0].join(",");
     if (Date.now() < nextWrite) return;
     if (lastColor === key) {
-        if (!test && Date.now() - lastReport >= 15000) {
-            device.log("Canvas unchanged RGB " + key + ". Check the ring position in Layouts.");
+        if (!oneShot() && Date.now() - lastReport >= 15000) {
+            device.log("Canvas unchanged " + summary + ". Check the ring position in Layouts.");
             lastReport = Date.now();
         }
         return;
     }
-    const [R, G, B] = rgb;
-    const color = {ColorContext: null, A: 255, R, G, B, ScA: 1, ScR: linear(R), ScG: linear(G), ScB: linear(B)};
     const payload = {IgnoreApply: false, Mode: 2, Setting: {
-        Colors: [color], Brightness: 100, Speed: null, IsReverseDirection: null
+        Colors: pixels.map(colorSetting), Brightness: 100, Speed: null, IsReverseDirection: null
     }};
     nextWrite = Date.now() + 500;
     post("Device&devicePath=" + target + "&type=SetLightingEffectSetting",
@@ -155,7 +180,7 @@ function sendColor() {
             replies++;
             if (replies <= 3 || Date.now() - lastReport >= 15000) {
                 const kind = !result ? "empty" : /^true$/i.test(result) ? "true" : "unverified";
-                device.log(mode + " RGB " + key + " | Lighting HTTP " + status +
+                device.log(mode + " " + summary + " | Lighting HTTP " + status +
                     " | reply " + kind + " | updates " + replies);
                 lastReport = Date.now();
             }
@@ -169,7 +194,7 @@ export function Render() {
         reset();
         mode = RingMode;
     }
-    if (failed || (mode !== "Test cyan once" && mode !== "Canvas")) return;
+    if (failed || (!oneShot() && mode !== "Canvas" && mode !== "Canvas 35")) return;
     if (pending) {
         if (Date.now() >= deadline) {
             reset();
@@ -177,7 +202,7 @@ export function Render() {
         }
         return;
     }
-    if (Date.now() < nextWrite || (mode === "Test cyan once" && lastColor)) return;
+    if (Date.now() < nextWrite || (oneShot() && lastColor)) return;
     if (target) return sendColor();
     post("SyncControllerList", "", function(text) {
         const paths = Object.keys(JSON.parse(text)).filter(path =>

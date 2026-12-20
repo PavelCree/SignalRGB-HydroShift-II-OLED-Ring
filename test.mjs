@@ -10,8 +10,10 @@ let lightingStatus = 200;
 let lightingReply = "true";
 let deferDiscovery = false;
 let canvasColor = [12, 34, 56];
+let canvasPixels = null;
 const requests = [];
 const logs = [];
+const sampledPoints = [];
 
 Date.now = () => now;
 
@@ -59,7 +61,10 @@ class FakeXMLHttpRequest {
 
 globalThis.XMLHttpRequest = FakeXMLHttpRequest;
 globalThis.device = {
-    color: () => canvasColor,
+    color: (x, y) => {
+        sampledPoints.push([x, y]);
+        return canvasPixels?.get(`${x},${y}`) ?? canvasColor;
+    },
     log: message => logs.push(message),
 };
 
@@ -150,6 +155,63 @@ advance();
 p.Render();
 assert.equal(lightingRequests().length, 1, "test color must be single-shot");
 
+const ringPositions = p.LedPositions();
+assert.deepEqual(p.Size(), [25, 25]);
+assert.equal(ringPositions.length, 35);
+assert.equal(new Set(ringPositions.map(point => point.join(","))).size, 35);
+assert.ok(ringPositions.every(([x, y]) => x >= 0 && x < 25 && y >= 0 && y < 25));
+
+initialize("Test 35 once");
+advance();
+p.Render();
+let payload = JSON.parse(lightingRequests().at(-1).body);
+assert.equal(payload.Mode, 2);
+assert.equal(payload.Setting.Colors.length, 35);
+assert.deepEqual(payload.Setting.Colors.map(({R, G, B}) => [R, G, B]), [
+    ...Array(12).fill([255, 0, 0]),
+    ...Array(12).fill([0, 255, 0]),
+    ...Array(11).fill([0, 0, 255]),
+]);
+advance();
+p.Render();
+assert.equal(lightingRequests().length, 1, "35-LED test pattern must be single-shot");
+
+const frame = ringPositions.map((_, index) => [index, 255 - index, index * 7 % 256]);
+canvasPixels = new Map(ringPositions.map((point, index) => [point.join(","), frame[index]]));
+sampledPoints.length = 0;
+initialize("Canvas 35");
+advance();
+p.Render();
+payload = JSON.parse(lightingRequests().at(-1).body);
+assert.equal(payload.Mode, 2);
+assert.deepEqual(sampledPoints, ringPositions, "Canvas 35 must sample exported positions in order");
+assert.deepEqual(payload.Setting.Colors.map(({R, G, B}) => [R, G, B]), frame);
+
+const changedLast = [254, 1, 128];
+canvasPixels.set(ringPositions.at(-1).join(","), changedLast);
+advance(499);
+p.Render();
+assert.equal(lightingRequests().length, 1, "Canvas 35 writes must be limited to 2 Hz");
+advance(1);
+p.Render();
+assert.equal(lightingRequests().length, 2, "changing only the last LED must send a full frame");
+payload = JSON.parse(lightingRequests().at(-1).body);
+assert.equal(payload.Setting.Colors.length, 35);
+assert.deepEqual(payload.Setting.Colors.slice(0, -1).map(({R, G, B}) => [R, G, B]), frame.slice(0, -1));
+assert.deepEqual((({R, G, B}) => [R, G, B])(payload.Setting.Colors.at(-1)), changedLast);
+advance();
+p.Render();
+assert.equal(lightingRequests().length, 2, "an unchanged 35-LED frame must be deduplicated");
+
+canvasPixels = null;
+canvasColor = [5, 6, 7];
+RingMode = "Canvas";
+advance();
+p.Render();
+payload = JSON.parse(lightingRequests().at(-1).body);
+assert.equal(payload.Setting.Colors.length, 1, "switching back to Canvas must restore one-color output");
+assert.deepEqual((({R, G, B}) => [R, G, B])(payload.Setting.Colors[0]), canvasColor);
+
 initialize("Canvas");
 canvasColor = [12, 34, 56];
 advance();
@@ -217,6 +279,26 @@ for (const candidateControllers of [
     assert.equal(lightingRequests().length, 0, "missing or ambiguous targets must not be written");
 }
 
+initialize("Canvas 35");
+controllers = {
+    [path]: 17104896,
+    ["\\\\?\\usb#vid_1cbe&pid_a068#second#{guid}"]: 17104896,
+};
+canvasPixels = new Map(ringPositions.map((point, index) => [point.join(","), frame[index]]));
+advance();
+p.Render();
+assert.equal(lightingRequests().length, 0, "Canvas 35 must not write to an ambiguous target");
+
+initialize("Canvas 35");
+canvasPixels.set(ringPositions.at(-1).join(","), [NaN, 0, 0]);
+advance();
+p.Render();
+assert.equal(lightingRequests().length, 0, "an invalid 35-LED sample must not be written");
+advance();
+p.Render();
+assert.equal(lightingRequests().length, 0, "an invalid 35-LED sample must stop later writes");
+canvasPixels = null;
+
 initialize("Canvas");
 discoveryStatus = 503;
 advance();
@@ -263,4 +345,4 @@ for (const request of requests) {
     assert.equal(request.async, true);
 }
 
-console.log("PASS network discovery, exact HTTP payload, one-shot, canvas throttle/dedup, target safety, cancellation, failures, shutdown");
+console.log("PASS network discovery, 1/35-color payloads, one-shots, canvas throttle/dedup, target safety, cancellation, failures, shutdown");

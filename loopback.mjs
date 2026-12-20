@@ -7,7 +7,7 @@ const server=http.createServer(async (req,res)=>{
  let body=''; for await (const chunk of req) body+=chunk;
  calls.push([req.method,req.url,body]);
  res.setHeader("Content-Type","application/json");
- res.end(calls.length===1?JSON.stringify({[path]:17104896}):"1");
+ res.end(req.url==='/?action=SyncControllerList'?JSON.stringify({[path]:17104896}):"1");
 });
 await new Promise(r=>server.listen(0,"127.0.0.1",r));
 try {
@@ -51,5 +51,23 @@ try {
    assert.deepEqual([R,G,B],color);
    assert.match(logs.at(-1),/Lighting HTTP 200/);
  }
- console.log('PASS loopback HTTP, exact discovery + encoded path, blue, red, green on numeric replies');
+ // Exercise both opt-in modes over real loopback requests.
+ async function changeMode(mode) {
+   const count = calls.length;
+   await new Promise(r=>setTimeout(r,550));
+   globalThis.RingMode = mode;
+   p.Render();
+   for(let i=0;i<100 && !logs.some(s=>s.startsWith(mode+" "));i++) {
+     await new Promise(r=>setTimeout(r,10));
+   }
+   assert.equal(calls.length,count+2);
+   assert.equal(calls.at(-1)[1],calls[1][1]);
+   return JSON.parse(calls.at(-1)[2]).Setting.Colors.map(c=>[c.R,c.G,c.B]);
+ }
+ const trial = await changeMode("Test 35 once");
+ assert.equal(trial.length,35);
+ assert.deepEqual([trial[0],trial[12],trial[24]],[[255,0,0],[0,255,0],[0,0,255]]);
+ globalThis.device.color=(x,y)=>[x,y,128];
+ assert.deepEqual(await changeMode("Canvas 35"),p.LedPositions().map(([x,y])=>[x,y,128]));
+ console.log('PASS loopback discovery, single-color sync, three sections and 35 spatial samples');
 }finally{server.close()}
