@@ -27,6 +27,8 @@ try {
  };
  globalThis.RingMode='Canvas';
  globalThis.CanvasFPS=20;
+ globalThis.PaletteTiming='Live';
+ assert.equal(p.Version(),'2.4.0');
  p.Initialize();p.Render();
  for(let i=0;i<100 && logs.length<2;i++) await new Promise(r=>setTimeout(r,10));
  assert.equal(calls.length,2);
@@ -72,12 +74,29 @@ try {
  assert.equal(trial.Setting.Speed,75);
  assert.deepEqual(rgb(trial),[[255,0,0],[0,255,0],[0,0,255],[255,255,0],[0,255,255],[255,0,255]]);
  globalThis.device.color=(x,y)=>[x,y,128];
- for(const [name,id] of [["Paint",5],["Wave",1],["Tide",7]]) {
+ const palettes = [
+   ["Wave",1,6,false],
+   ["Paint",5,6,null],
+   ["Tide",7,6,null],
+   ["Runway",6,2,null],
+   ["Blow Up",8,6,null],
+   ["Meteor",9,6,false],
+   ["Snooker",10,6,null],
+   ["Mixing",11,2,null],
+   ["Ping Pong",12,6,null],
+   ["River",15,2,false],
+   ["Hourglass",16,4,null],
+   ["Electric Current",17,4,null],
+ ];
+ const positions=p.LedPositions();
+ for(const [name,id,count,reverse] of palettes) {
    const payload = await changeMode("Canvas "+name);
    assert.equal(payload.Mode,id);
+   assert.equal(payload.Setting.Brightness,100);
    assert.equal(payload.Setting.Speed,75);
-   assert.equal(payload.Setting.IsReverseDirection,id===1?false:null);
-   assert.deepEqual(rgb(payload),p.LedPositions().map(([x,y])=>[x,y,128]));
+   assert.equal(payload.Setting.IsReverseDirection,reverse);
+   const indices=Array.from({length:count},(_,i)=>Math.round(i*6/count));
+   assert.deepEqual(rgb(payload),indices.map(index=>[...positions[index],128]));
  }
  // Generated palettes must preserve a saturated input, while black must stay black.
  globalThis.device.color=()=>sample;
@@ -100,5 +119,5 @@ try {
    assert.equal(calls.length,count+1,name+' must allow a rapid re-render at 20 FPS');
    assert.deepEqual(rgb(JSON.parse(calls.at(-1)[2])),Array(6).fill([0,0,0]));
  }
- console.log('PASS loopback discovery, Static, Wave test, canvas and generated palettes, 20 FPS re-render');
+ console.log('PASS loopback discovery, Static, Wave test, 12 Canvas and two generated palettes, 20 FPS re-render');
 }finally{server.close()}

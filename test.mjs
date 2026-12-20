@@ -111,7 +111,7 @@ function initialize(mode = "Paused") {
 }
 
 assert.equal(p.Type(), "network");
-assert.equal(p.Version(), "2.3.0");
+assert.equal(p.Version(), "2.4.0");
 assert.deepEqual(parameters[0].values, [
     "Paused",
     "Test cyan once",
@@ -120,9 +120,61 @@ assert.deepEqual(parameters[0].values, [
     "Canvas Paint",
     "Canvas Wave",
     "Canvas Tide",
+    "Canvas Runway",
+    "Canvas Blow Up",
+    "Canvas Meteor",
+    "Canvas Snooker",
+    "Canvas Mixing",
+    "Canvas Ping Pong",
+    "Canvas River",
+    "Canvas Hourglass",
+    "Canvas Electric Current",
     "Prism Wave",
     "Aurora Tide",
 ]);
+assert.equal(globalThis.PaletteTiming, "Effect step");
+function show(color, elapsed) {
+    canvasColor = color;
+    advance(elapsed);
+    p.Render();
+}
+const red = [255,0,0], blue = [0,0,255], green = [0,255,0];
+initialize("Canvas Paint");
+show(red, 1000);
+show(blue, 690);
+show(blue, 51);
+assert.equal(lightingRequests().length, 1);
+show(green, 51); // A lone flash coincides with the 792 ms boundary.
+assert.equal(lightingRequests().length, 2);
+assert.equal(JSON.parse(lightingRequests()[1].body).Setting.Colors[0].B, 255);
+show(blue, 792); // Same palette, preserve the original rhythm.
+show(green, 100);
+assert.equal(lightingRequests().length, 2);
+show(green, 692);
+assert.equal(lightingRequests().length, 3);
+
+globalThis.PaletteTiming = "Full cycle";
+for (const [name, length] of [["Paint",18*6],["Hourglass",97*4],["River",6]]) {
+    initialize("Canvas " + name);
+    show(red, 1000);
+    show(blue, length * 44 - 50);
+    assert.equal(lightingRequests().length, 1);
+    show(blue, 50);
+    assert.equal(lightingRequests().length, 2);
+    show([0,0,0], 50);
+    show(green, 50);
+    assert.equal(lightingRequests().length, 4, "blackout and recovery bypass a long hold");
+}
+initialize("Canvas Hourglass");
+show(red, 1000);
+show(blue, 100);
+RingMode = "Canvas Mixing";
+show(green, 50);
+assert.equal(JSON.parse(lightingRequests().at(-1).body).Mode,11);
+globalThis.PaletteTiming = "Live";
+show(red, 50);
+assert.equal(lightingRequests().length, 3);
+
 const discovery = new p.DiscoveryService();
 discovery.Initialize();
 assert.deepEqual(added, [{
@@ -433,4 +485,4 @@ for (const request of requests) {
     assert.equal(request.async, true);
 }
 
-console.log("PASS network discovery, 1/6-color payloads, one-shots, canvas modes/throttle/dedup, target safety, cancellation, failures, shutdown");
+console.log("PASS network discovery, step and cycle timing, transient filtering, blackout, one-shots, canvas modes/throttle/dedup, target safety, cancellation, failures, shutdown");

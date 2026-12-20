@@ -1,7 +1,7 @@
 // HydroShift II OLED Curved 360. L-Connect owns both USB interfaces.
-/* global device, service, RingMode, CanvasFPS, XMLHttpRequest */
+/* global device, service, RingMode, CanvasFPS, PaletteTiming, XMLHttpRequest */
 export function Name() { return "HydroShift II OLED Curved - L-Connect Ring"; }
-export function Version() { return "2.3.0"; }
+export function Version() { return "2.4.0"; }
 export function Publisher() { return "Community"; }
 export function Type() { return "network"; }
 export function Validate() { return true; }
@@ -16,14 +16,24 @@ export function Size() { return [25, 25]; }
 export function LedNames() { return points.map((_, i) => "Ring " + (i + 1)); }
 export function LedPositions() { return points; }
 export function ConflictingProcesses() { return []; }
-// Captured SetLightingEffectSetting modes. These are palette slots, not LED indices.
+// Mode IDs from the Windows OLED enum. Step lengths are renderer estimates at
+// speed 75. Fixed two-color paths run one whole sequence per step.
 const effects = {
     "Test cyan once": {id: 2, once: true},
     "Canvas": {id: 2},
     "Test Wave once": {id: 1, once: true},
-    "Canvas Paint": {id: 5},
-    "Canvas Wave": {id: 1},
-    "Canvas Tide": {id: 7},
+    "Canvas Paint": {id: 5, colors: 6, steps: 18},
+    "Canvas Wave": {id: 1, colors: 6, steps: 48},
+    "Canvas Tide": {id: 7, colors: 6, steps: 18},
+    "Canvas Runway": {id: 6, colors: 2, steps: 44},
+    "Canvas Blow Up": {id: 8, colors: 6, steps: 43},
+    "Canvas Meteor": {id: 9, colors: 6, steps: 23},
+    "Canvas Snooker": {id: 10, colors: 6, steps: 32},
+    "Canvas Mixing": {id: 11, colors: 2, steps: 36},
+    "Canvas Ping Pong": {id: 12, colors: 6, steps: 38},
+    "Canvas River": {id: 15, colors: 2, steps: 6},
+    "Canvas Hourglass": {id: 16, colors: 4, steps: 97},
+    "Canvas Electric Current": {id: 17, colors: 4, steps: 40},
     "Prism Wave": {id: 1, offsets: [0, 60, 120, 180, 240, 300]},
     "Aurora Tide": {id: 7, offsets: [-48, -24, 0, 24, 48, 72]}
 };
@@ -33,7 +43,9 @@ export function ControllableParameters() {
         {property: "RingMode", label: "Ring output", type: "combobox",
             values: ["Paused"].concat(Object.keys(effects)), default: "Paused"},
         {property: "CanvasFPS", label: "Canvas updates per second", type: "number",
-            min: 2, max: 20, default: 20}
+            min: 2, max: 20, default: 20},
+        {property: "PaletteTiming", label: "Multicolor Canvas timing", type: "combobox",
+            values: ["Effect step", "Full cycle", "Live"], default: "Effect step"}
     ];
 }
 
@@ -58,11 +70,15 @@ let nextWrite = 0;
 let deadline = 0;
 let replies = 0;
 let lastReport = 0;
+let paletteStart = 0;
+let history = [];
 
 function reset() {
     const old = pending;
     pending = null;
     if (old && typeof old.abort === "function") old.abort();
+    paletteStart = 0;
+    history = [];
     replies = 0;
     lastReport = 0;
     target = "";
@@ -75,7 +91,7 @@ export function Initialize() {
     active = true;
     mode = "";
     nextWrite = 0;
-    device.log("L-Connect Ring 2.3.0 | local HTTP | six-color palettes | USB disabled");
+    device.log("L-Connect Ring 2.4.0 | local HTTP | Canvas palette timing | USB disabled");
 }
 
 export function Shutdown() {
@@ -184,19 +200,68 @@ function frame() {
     }
     const offsets = effects[mode].offsets;
     if (offsets) return accentPalette(samplePoint(points[0]), offsets);
-    return effects[mode].id === 2 ? [samplePoint(points[0])] : points.map(samplePoint);
+    const count = effects[mode].colors || 1;
+    const pixels = [];
+    for (let i = 0; i < count; i++) {
+        pixels.push(samplePoint(points[Math.round(i * points.length / count)]));
+    }
+    return pixels;
 }
 
 function colorSetting([R, G, B]) {
     return {ColorContext: null, A: 255, R, G, B, ScA: 1, ScR: linear(R), ScG: linear(G), ScB: linear(B)};
 }
 
+// Compare complete Canvas snapshots. Keep a real sampled palette instead of
+// mixing complementary hues into gray when a transient lands on the boundary.
+function distance(a, b) {
+    let total = 0;
+    for (let i = 0; i < a.length; i++) {
+        for (let c = 0; c < 3; c++) total += Math.abs(a[i][c] - b[i][c]);
+    }
+    return total;
+}
+
+function timedPalette(current, now) {
+    const effect = effects[mode];
+    const timing = typeof PaletteTiming === "undefined" ? "Effect step" : PaletteTiming;
+    if (!effect.steps || timing === "Live" || !lastColor) {
+        history = [];
+        return current;
+    }
+    // A blackout should not wait for a long sequence. Resume on the first lit sample.
+    const dark = current.every(rgb => rgb.every(v => v === 0));
+    if (dark || paletteStart === null) {
+        history = [];
+        return current;
+    }
+    const cycle = timing === "Full cycle" && effect.colors > 2 ? effect.colors : 1;
+    const interval = effect.steps * 44 * cycle;
+    history = history.filter(entry => now - entry.at <= 250).slice(-2);
+    history.push({at: now, pixels: current});
+    const elapsed = now - paletteStart;
+    if (elapsed < interval) return null;
+    // Keep the original rhythm even when an unchanged palette needs no POST.
+    paletteStart += Math.floor(elapsed / interval) * interval;
+    if (history.length < 3) return current;
+    const [a, b, c] = history.map(entry => entry.pixels);
+    const ab = distance(a, b), ac = distance(a, c), bc = distance(b, c);
+    // The sample opposite the longest edge has least total distance. Favor newest on ties.
+    if (ab >= ac && ab >= bc) return c;
+    return ac >= bc ? b : a;
+}
+
 function sendColor() {
-    const pixels = frame();
-    if (pixels.some(rgb => rgb.some(x => !Number.isFinite(x)))) return fail("Invalid canvas color");
+    const now = Date.now();
+    if (now < nextWrite) return;
+    const sample = frame();
+    if (sample.some(rgb => rgb.some(x => !Number.isFinite(x)))) return fail("Invalid canvas color");
+    const fps = typeof CanvasFPS === "undefined" ? 20 : Math.max(2, Math.min(20, Number(CanvasFPS) || 20));
+    nextWrite = now + Math.ceil(1000 / fps);
+    const pixels = timedPalette(sample, now);
+    if (!pixels) return;
     const key = pixels.join(";");
     const summary = (pixels.length === 1 ? "RGB " : "palette ") + key;
-    if (Date.now() < nextWrite) return;
     if (lastColor === key) {
         if (!effects[mode].once && Date.now() - lastReport >= 15000) {
             device.log("Canvas unchanged " + summary + ". Check the ring position in Layouts.");
@@ -207,11 +272,8 @@ function sendColor() {
     const id = effects[mode].id;
     const payload = {IgnoreApply: false, Mode: id, Setting: {
         Colors: pixels.map(colorSetting), Brightness: 100,
-        Speed: id === 2 ? null : 75, IsReverseDirection: id === 1 ? false : null
+        Speed: id === 2 ? null : 75, IsReverseDirection: [1, 9, 15].includes(id) ? false : null
     }};
-    // Only one HTTP request can be pending. Sample fresh on the next render.
-    const fps = typeof CanvasFPS === "undefined" ? 20 : Math.max(2, Math.min(20, Number(CanvasFPS) || 20));
-    nextWrite = Date.now() + Math.ceil(1000 / fps);
     post("Device&devicePath=" + target + "&type=SetLightingEffectSetting",
         JSON.stringify(payload), function(text, status) {
             const result = String(text || "").trim();
@@ -223,6 +285,8 @@ function sendColor() {
                     " | reply " + kind + " | updates " + replies);
                 lastReport = Date.now();
             }
+            paletteStart = pixels.every(rgb => rgb.every(v => v === 0)) ? null : Date.now();
+            history = [];
             lastColor = key;
         });
 }
