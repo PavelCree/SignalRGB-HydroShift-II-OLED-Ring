@@ -111,7 +111,7 @@ function initialize(mode = "Paused") {
 }
 
 assert.equal(p.Type(), "network");
-assert.equal(p.Version(), "2.6.1");
+assert.equal(p.Version(), "2.6.2");
 assert.deepEqual(parameters[0].values, [
     "Paused",
     "Canvas",
@@ -186,6 +186,7 @@ const png = Buffer.from(icon, "base64");
 assert.equal(png.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
 assert.equal(png.readUInt32BE(16), 300);
 assert.equal(png.readUInt32BE(20), 300);
+assert.equal(png[25], 6, "device tile uses RGBA for transparency");
 assert.equal(png.subarray(-8, -4).toString(), "IEND");
 let tile;
 device.setImageFromBase64 = data => { tile = data; };

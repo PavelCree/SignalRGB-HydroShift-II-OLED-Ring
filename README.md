@@ -83,7 +83,7 @@ The refresh never resends animated effects, including Canvas Breathing. If unexp
 
 ## Compatibility
 
-The add-on includes a [Lian Li product thumbnail](https://lian-li.com/product/hs2-oled-curved/) for the device tile. No external image download is needed at startup.
+The transparent **OLED RING ONLY** icon is embedded in the add-on. No external image download is needed at startup.
 
 The add-on looks for exactly one HydroShift II OLED Curved controller (`1CBE:A068`) through the local L-Connect 3 service on `127.0.0.1:11021`. It discovers the device path automatically. Other HydroShift models and multiple matching coolers are unsupported.
 
