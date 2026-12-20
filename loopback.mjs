@@ -1,0 +1,44 @@
+import http from 'node:http';
+import fs from 'node:fs';
+import assert from 'node:assert/strict';
+const path = String.raw`\\?\usb#vid_1cbe&pid_a068#synthetic#{test}`;
+const calls=[];
+const server=http.createServer(async (req,res)=>{
+ let body=''; for await (const chunk of req) body+=chunk;
+ calls.push([req.method,req.url,body]);
+ res.setHeader("Content-Type","application/json");
+ res.end(calls.length===1?JSON.stringify({[path]:17104896}):"true");
+});
+await new Promise(r=>server.listen(0,"127.0.0.1",r));
+try {
+ const js=fs.readFileSync("HydroShiftRing.js","utf8").replace("127.0.0.1:11021","127.0.0.1:"+server.address().port);
+ assert.ok(!js.includes('127.0.0.1:11021'));
+ const p=await import("data:text/javascript;base64,"+Buffer.from(js).toString("base64"));
+ const logs=[];
+ globalThis.device={log:s=>logs.push(s),color:()=>[0,0,255]};
+ globalThis.XMLHttpRequest=class {
+  open(method,url) {this.method=method;this.url=url}
+  setRequestHeader(k,v){this.headers={[k]:v}}
+  async send(body){
+    const res=await fetch(this.url,{method:this.method,headers:this.headers,body});
+    this.status=res.status;this.responseText=await res.text();this.readyState=4;this.onreadystatechange();
+  }
+ };
+ globalThis.RingMode='Canvas';
+ p.Initialize();p.Render();
+ for(let i=0;i<100 && logs.length<2;i++) await new Promise(r=>setTimeout(r,10));
+ assert.equal(calls.length,2);
+ assert.deepEqual(calls[0],['POST','/?action=SyncControllerList','']);
+ assert.equal(calls[1][0],'POST');
+ assert.equal(calls[1][1],'/?action=Device&devicePath='+encodeURIComponent(Buffer.from(path).toString('base64'))+'&type=SetLightingEffectSetting');
+ const expected = {
+   IgnoreApply: false, Mode: 2, Setting: {
+     Colors: [{ColorContext:null,A:255,R:0,G:0,B:255,ScA:1,ScR:0,ScG:0,ScB:1}],
+     Brightness:100,Speed:null,IsReverseDirection:null
+   }
+ };
+
+ assert.deepEqual(JSON.parse(calls[1][2]),expected);
+ assert.match(logs[1],/Lighting HTTP 200/);
+ console.log('PASS loopback HTTP, exact discovery + encoded path, blue JSON and HTTP response');
+}finally{server.close()}

@@ -1,113 +1,161 @@
-// HydroShift II OLED Curved 360. Only the LED MCU's RGB command is permitted.
-// Protocol references and Windows limitations in README.md.
-/* global device, RingMode, RingOffset, ReverseRing */
-export function Name() { return "Lian Li HydroShift II OLED Curved 360 - Ring"; }
+// HydroShift II OLED Curved 360. L-Connect owns both USB interfaces.
+/* global device, service, RingMode, XMLHttpRequest */
+export function Name() { return "HydroShift II OLED Curved - L-Connect Ring"; }
+export function Version() { return "2.0.0"; }
 export function Publisher() { return "Community"; }
-export function VendorId() { return 0x0416; }
-export function ProductId() { return 0x8051; }
-export function Type() { return "RAWUSB"; }
-export function DeviceType() { return "lightingcontroller"; }
-export function Validate(endpoint) { return endpoint.interface === 0; }
+export function Type() { return "network"; }
+export function Validate() { return true; }
+export function SubdeviceController() { return false; }
+export function Size() { return [1, 1]; }
+export function LedNames() { return ["Whole ring"]; }
+export function LedPositions() { return [[0, 0]]; }
 export function ConflictingProcesses() { return []; }
-export function Size() { return [25, 25]; }
-
-const count = 35;
-const names = [];
-const points = [];
-for (let i = 0; i < count; i++) {
-    const angle = 2 * Math.PI * i / count;
-    names.push("Ring " + (i + 1));
-    points.push([12 + Math.round(12 * Math.sin(angle)), 12 - Math.round(12 * Math.cos(angle))]);
-}
-export function LedNames() { return names; }
-export function LedPositions() { return points; }
 export function ControllableParameters() {
-    return [
-        {property:"RingMode", label:"Ring output", type:"combobox",
-            values:["Paused", "Test teal once", "Canvas"], default:"Paused"},
-        {property:"RingOffset", label:"First LED offset", type:"number", min:0, max:34, default:0},
-        {property:"ReverseRing", label:"Reverse ring", type:"boolean", default:"false"}
-    ];
+    return [{property: "RingMode", label: "Ring output", type: "combobox",
+        values: ["Paused", "Test cyan once", "Canvas"], default: "Paused"}];
 }
 
-let warned = false;
-let stopped = true;
-let fault = false;
-let tested = false;
-let nextFrame = 0;
-let previous = "";
+// Announce one local bridge. No polling, LAN discovery or USB handle.
+export function DiscoveryService() {
+    this.Initialize = function() {
+        const bridge = {id: "hydroshift-curved-lconnect-local", name: Name()};
+        if (!service.hasController(bridge.id)) service.addController(bridge);
+        service.announceController(bridge);
+    };
+    this.Update = function() {};
+}
+
+const base = "http://127.0.0.1:11021/?action=";
+let active = false;
+let mode = "";
+let target = "";
+let pending = null;
+let failed = false;
+let lastColor = "";
+let nextWrite = 0;
+let deadline = 0;
+
+function reset() {
+    const old = pending;
+    pending = null;
+    if (old && typeof old.abort === "function") old.abort();
+    target = "";
+    failed = false;
+    lastColor = "";
+}
 
 export function Initialize() {
-    stopped = false;
-    warned = false;
-    fault = tested = false;
-    nextFrame = 0;
-    previous = "";
-    device.log("Ring only. Check L-Connect telemetry before and after the one-shot test.");
+    reset();
+    active = true;
+    mode = "";
+    nextWrite = 0;
+    device.log("L-Connect Ring 2.0.0 | local HTTP | one color | USB disabled");
 }
 
-function sample(test) {
-    const offset = Number(RingOffset) || 0;
-    const direction = ReverseRing === true || ReverseRing === "true" ? -1 : 1;
-    const rgb = [];
-    for (let i = 0; i < count; i++) {
-        const point = points[(count + offset + direction * i) % count];
-        const color = test ? [0, 96, 80] : device.color(point[0], point[1]);
-        for (let c = 0; c < 3; c++) {
-            rgb.push(Math.max(0, Math.min(255, Math.round(color[c]) || 0)));
-        }
-    }
-    return rgb;
+export function Shutdown() {
+    active = false;
+    reset();
 }
 
-function transmit(rgb) {
-    // 45 wire slots, 35 active. Header is opcode, slot offset, two reserved bytes.
-    for (let start = 0; start < 45; start += 15) {
-        const packet = [0x11, start, 0, 0].concat(rgb.slice(start * 3, start * 3 + 45));
-        while (packet.length < 64) packet.push(0);
-        const result = device.bulk_transfer(0x01, packet, 64, 100);
-        if (result === false || (typeof result === "number" && result !== 64)) {
-            throw new Error("USB write failed at slot " + start);
-        }
-        // Drain one reply per chunk. No documented status byte.
-        let reply;
-        try {
-            reply = device.bulk_transfer(0x81, [], 64, 200);
-        } catch (error) {
-            if (!/timeout|timed out/i.test(String(error))) throw error;
-        }
-        if ((!reply || !reply.length) && !warned) {
-            warned = true;
-            device.log("No RGB acknowledgement. Check ring and live L-Connect readings.");
-        }
+function fail(reason) {
+    failed = true;
+    device.log("Ring paused: " + reason + ". Select Paused, then retry.");
+}
+
+function post(action, body, callback) {
+    const sentMode = mode;
+    const label = body ? "Lighting" : "Discovery";
+    try {
+        const req = new XMLHttpRequest();
+        pending = req;
+        deadline = Date.now() + 4000;
+        req.open("POST", base + action, true);
+        req.setRequestHeader("Content-Type", body ? "application/json" : "text/plain");
+        req.onreadystatechange = function() {
+            if (req.readyState !== 4 || pending !== req) return;
+            pending = null;
+            if (!active || RingMode !== sentMode) return;
+            if (req.status < 200 || req.status >= 300 || !req.status) {
+                fail(label + " HTTP " + req.status + " (check L-Connect)");
+                return;
+            }
+            try {
+                callback(req.responseText, req.status);
+            } catch (_) {
+                fail(label + " response could not be processed");
+            }
+        };
+        req.send(body);
+    } catch (_) {
+        pending = null;
+        fail(label + " request unavailable");
     }
+}
+
+// Windows USB interface paths are ASCII. Avoid depending on browser-only btoa.
+function encodePath(path) {
+    const chars = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let out = "";
+    for (let i = 0; i < path.length; i += 3) {
+        const n = (path.charCodeAt(i) << 16) | (path.charCodeAt(i + 1) << 8) | path.charCodeAt(i + 2);
+        out += chars[n >>> 18] + chars[(n >>> 12) & 63];
+        out += i + 1 < path.length ? chars[(n >>> 6) & 63] : "=";
+        out += i + 2 < path.length ? chars[n & 63] : "=";
+    }
+    return encodeURIComponent(out);
+}
+
+function linear(byte) {
+    const v = byte / 255;
+    return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
+}
+
+function sendColor() {
+    const test = mode === "Test cyan once";
+    const sample = test ? [0, 255, 255] : device.color(0, 0);
+    const rgb = [0, 1, 2].map(i => Math.max(0, Math.min(255, Math.round(sample[i]))));
+    if (rgb.some(x => !Number.isFinite(x))) return fail("Invalid canvas color");
+    const key = rgb.join(",");
+    if (lastColor === key || Date.now() < nextWrite) return;
+    const [R, G, B] = rgb;
+    const color = {ColorContext: null, A: 255, R, G, B, ScA: 1, ScR: linear(R), ScG: linear(G), ScB: linear(B)};
+    const payload = {IgnoreApply: false, Mode: 2, Setting: {
+        Colors: [color], Brightness: 100, Speed: null, IsReverseDirection: null
+    }};
+    nextWrite = Date.now() + 500;
+    post("Device&devicePath=" + target + "&type=SetLightingEffectSetting",
+        JSON.stringify(payload), function(text, status) {
+            const result = String(text || "").trim();
+            if (/^(false|0|null|error.*)$/i.test(result)) return fail("L-Connect rejected lighting");
+            if (result && !/^true$/i.test(result)) {
+                return fail("Unrecognized lighting reply (HTTP " + status + "). Check the ring");
+            }
+            if (!lastColor) device.log("Lighting HTTP " + status + ". Verify the ring visually.");
+            lastColor = key;
+        });
 }
 
 export function Render() {
-    if (stopped || fault) return;
-    if (RingMode === "Paused") {
-        tested = false;
-        previous = "";
+    if (!active) return;
+    if (mode !== RingMode) {
+        reset();
+        mode = RingMode;
+    }
+    if (failed || (mode !== "Test cyan once" && mode !== "Canvas")) return;
+    if (pending) {
+        if (Date.now() >= deadline) {
+            reset();
+            fail("Local request timed out");
+        }
         return;
     }
-    const test = RingMode === "Test teal once";
-    if (!test && RingMode !== "Canvas") return;
-    const now = Date.now();
-    if ((test && tested) || now < nextFrame) return;
-    nextFrame = now + 50;
-    try {
-        const rgb = sample(test);
-        const key = rgb.join(",");
-        if (!test && key === previous) return;
-        transmit(rgb);
-        previous = key;
-        tested = test;
-        if (test) device.log("One teal frame sent. Verify ring, OLED and live pump readings.");
-    } catch (error) {
-        fault = true;
-        device.log("Ring stopped until reinitialization. Check L-Connect and USB access. " + error);
-    }
+    if (Date.now() < nextWrite || (mode === "Test cyan once" && lastColor)) return;
+    if (target) return sendColor();
+    post("SyncControllerList", "", function(text) {
+        const paths = Object.keys(JSON.parse(text)).filter(path =>
+            /usb#vid_1cbe&pid_a068#/i.test(path) && /^[ -~]+$/.test(path));
+        if (paths.length !== 1) return fail("Expected one 1CBE:A068 controller, found " + paths.length);
+        target = encodePath(paths[0]);
+        sendColor();
+    });
 }
-
-// No reset, blackout, or other commands on exit.
-export function Shutdown() { stopped = true; }

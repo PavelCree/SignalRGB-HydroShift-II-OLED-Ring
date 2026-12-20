@@ -1,30 +1,37 @@
-# HydroShift II OLED Curved 360 | SignalRGB for Windows
+# HydroShift II OLED Curved 360 ring for SignalRGB
 
-Experimental. No physical Windows test yet. This plugin targets only USB 0416:8051, interface 0. The display is 1CBE:A068. Do not substitute IDs. This is a different controller from the original HydroShift LCD 360R.
+Experimental Windows plugin. Version 2 uses the local L-Connect 3 service. Keep L-Connect running for the OLED, pump and fans. SignalRGB does not open USB. One canvas point controls the whole ring. Hardware verification is pending.
 
-## First run
+## Install or update
 
-1. Start L-Connect 3 first. Confirm the OLED is updating and record normal pump RPM and temperature readings. Select a static ring color distinct from teal and disable any recurring ring effects or lighting sync for this device if available. Leave cooling and display settings alone.
-2. Optional read-only check in Windows PowerShell from the extracted folder, run `.\Check-Ring.ps1`. Alternatively look for USB\VID_0416&PID_8051 in Device Manager under Properties > Details > Hardware Ids. If absent, stop. Keep the existing driver.
-3. Completely quit SignalRGB from its tray menu. Open Documents via Win+R and `shell:Personal`. Under Documents create `WhirlwindFX\Plugins` if needed. Copy only HydroShiftRing.js there. Restart SignalRGB.
-4. Open Devices and select Lian Li HydroShift II OLED Curved 360 - Ring. The default **Paused** sends no packets. SignalRGB may still open the USB interface. Check L-Connect readings again before enabling output.
-5. Choose **Test teal once** under Ring output. Expect one dim teal frame that stays until another writer changes it. Change OLED content in L-Connect and check that screen updates and pump telemetry continue. If successful, select **Canvas** and position the ring in Layouts. Try a moving gradient. Adjust First LED offset and Reverse ring for physical orientation.
-6. Verify live readings and OLED updates again during animation. Select Paused before restarting if you want to avoid automatic output. SignalRGB may save the last selected mode. Paused and shutdown leave the last color in place.
+1. Start L-Connect 3. Make sure the screen updates and pump readings are live. Turn off lighting sync for the ring if it would override a static color.
+2. In SignalRGB → Settings → Add-ons, add or update `https://github.com/PavelCree/SignalRGB-HydroShift-II-OLED-Ring`. Enable the add-on. Remove any older manual copy of HydroShiftRing.js from Documents/WhirlwindFX/Plugins to avoid duplicate plugins. Restart SignalRGB.
+3. Alternatively, with the add-on disabled and SignalRGB closed, put only HydroShiftRing.js from this repo in Documents/WhirlwindFX/Plugins. Start SignalRGB.
+4. Look for **HydroShift II OLED Curved - L-Connect Ring** in Devices. Its console should say **L-Connect Ring 2.0.0**. If you see RawUSB or Test teal once, the old plugin is still loaded.
 
-## Stop and rollback
+## First test
 
-If readings freeze, the OLED stops updating, colors fight, or USB errors appear, quit SignalRGB completely, remove HydroShiftRing.js from Plugins and restart L-Connect. Confirm normal cooling readings and reapply your lighting preset. Paused alone may leave a USB handle open. Do not replace drivers, disable cooling services or force exclusive access.
+Choose **Test cyan once** under Ring output. This sends one static cyan setting at 100% brightness. Confirm the ring changes, the OLED still updates and pump readings remain live. HTTP success alone does not establish a hardware change. Select **Paused** for a second before repeating the test.
 
-If the device is missing, check the plugin console and the PnP check above. A busy interface with L-Connect running can block this design. The plugin cannot arbitrate access between processes. A separate controller for the OLED does not guarantee simultaneous access to the ring controller, which also handles pump telemetry and motor commands. The plugin never issues those commands, but another application's replies could still be affected. A reported write failure or non-timeout read exception stops output until reinitialization. Empty replies and read timeouts warn once and allow the remaining chunks because the protocol has no defined acknowledgement. Repeated timeouts can slow output. An empty OUT result is normal in SignalRGB and a reply does not prove that the LEDs changed.
+**Canvas** samples one point at most twice per second and skips repeated colors. This is a conservative limit for a settings API. L-Connect may persist changes. Avoid prolonged animation until the behavior is verified. Per-LED streaming and thermal-alert interactions are unverified. Keep thermal protections enabled.
 
-## Implementation and evidence
+**Paused** stops new requests and leaves the last color in place. Select it before quitting because SignalRGB may remember the selected mode. Reapply your preferred effect in L-Connect to restore it. If other functions are disrupted, disable the add-on, restart SignalRGB and verify L-Connect readings.
 
-35 active LEDs mapped to a circle, 45 wire slots. Three 64-byte RGB packets per changed frame, opcode 0x11, offsets 0/15/30, RGB starts at byte 4. Remaining slots are zero. Bulk OUT 0x01 and one IN 0x81 per chunk. Maximum 20 frames/s. No initialization commands or writes on exit. Physical orientation, interface visibility and reply behavior need hardware confirmation.
+## Troubleshooting
 
-Mock verification with Node.js 18+ from this folder, run `node test.mjs`. Node is unnecessary for normal use.
+The network device represents a local bridge. Its presence does not prove a cooler is connected. Right-click it in Devices and select Show Console. On errors, select Paused, check L-Connect and retry. Share only status messages, never device paths or full captures.
 
-- [Example for the original LCD model](https://github.com/Toufik1247/LianLi_HydroShift_LCD_RGB)
-- [OLED controller protocol and test vectors](https://github.com/sgtaziz/lian-li-linux/blob/2765632b26c5422f568d67e91c504dfbb4a629da/crates/lianli-devices/src/winusb/hs2_oled_led.rs)
-- [OLED LED geometry](https://github.com/sgtaziz/lian-li-linux/blob/2765632b26c5422f568d67e91c504dfbb4a629da/crates/lianli-media/src/rgb/hs2_oled/geometry.rs)
-- [SignalRGB RAWUSB](https://docs.signalrgb.com/developer/plugins/plugin-exports/) and [transfers](https://docs.signalrgb.com/developer/plugins/advanced-communication/)
-- [Windows USB sharing considerations](https://learn.microsoft.com/en-us/windows-hardware/drivers/usbcon/winusb-considerations)
+Optional independent check from Windows PowerShell in the downloaded folder, with SignalRGB paused:
+
+- `.\Check-Ring.ps1` runs controller discovery only.
+- `.\Check-Ring.ps1 -TestCyan` also applies static cyan once, replacing the current ring setting.
+
+## Protocol and limits
+
+The older direct USB approach failed with LIBUSB_ERROR_ACCESS while L-Connect was running. This version uses two local POST requests on 127.0.0.1 port 11021. SyncControllerList must return exactly one USB path matching 1CBE:A068. The plugin encodes that path locally for SetLightingEffectSetting. It never uses the first arbitrary controller or sends screen, motor, fan, pump or alert commands.
+
+Mode 2 and the single-color request structure come from a static-blue capture. Intermediate ScRGB values use the standard sRGB transfer function. Response formats and compatibility across L-Connect versions are undocumented. No additional program or USB driver change is required by the plugin.
+
+Run `node test.mjs` for offline mock tests. Run `node loopback.mjs` with Node 18+ to verify the captured blue payload over HTTP against a temporary loopback server. Node is unnecessary for normal use.
+
+Inspired by [Toufik1247's original HydroShift LCD plugin](https://github.com/Toufik1247/LianLi_HydroShift_LCD_RGB). See also [L-Connect controller discovery](https://github.com/warmblankets/l-connect-mod) and [SignalRGB network plugin examples](https://github.com/Luk-Krn/signalrgb-homeassistant-plugin).

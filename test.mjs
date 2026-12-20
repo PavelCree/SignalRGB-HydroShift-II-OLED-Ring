@@ -1,67 +1,228 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import {readFileSync} from "node:fs";
+
+const path = "\\\\?\\usb#vid_1cbe&pid_a068#demo#{guid}";
+const base = "http://127.0.0.1:11021/?action=";
+let now = 0;
+let controllers = {[path]: 17104896};
+let discoveryStatus = 200;
+let lightingStatus = 200;
+let lightingReply = "true";
+let deferDiscovery = false;
+let canvasColor = [12, 34, 56];
+const requests = [];
+
+Date.now = () => now;
+
+class FakeXMLHttpRequest {
+    constructor() {
+        this.readyState = 0;
+        this.status = 0;
+        this.responseText = "";
+        this.headers = {};
+        this.aborted = false;
+    }
+
+    open(method, url, async) {
+        this.method = method;
+        this.url = url;
+        this.async = async;
+    }
+
+    setRequestHeader(name, value) {
+        this.headers[name] = value;
+    }
+
+    send(body) {
+        this.body = body;
+        requests.push(this);
+        if (deferDiscovery && this.url === base + "SyncControllerList") return;
+        if (this.url === base + "SyncControllerList") {
+            this.complete(discoveryStatus, JSON.stringify(controllers));
+        } else {
+            this.complete(lightingStatus, lightingReply);
+        }
+    }
+
+    abort() {
+        this.aborted = true;
+    }
+
+    complete(status, responseText) {
+        this.status = status;
+        this.responseText = responseText;
+        this.readyState = 4;
+        this.onreadystatechange?.();
+    }
+}
+
+globalThis.XMLHttpRequest = FakeXMLHttpRequest;
+globalThis.device = {
+    color: () => canvasColor,
+    log: () => {},
+};
+
+const added = [];
+const announced = [];
+const controllerIds = new Set();
+globalThis.service = {
+    hasController: id => controllerIds.has(id),
+    addController(controller) {
+        controllerIds.add(controller.id);
+        added.push(controller);
+    },
+    announceController: controller => announced.push(controller),
+};
+
 const source = readFileSync(new URL("./HydroShiftRing.js", import.meta.url));
 const p = await import("data:text/javascript;base64," + source.toString("base64"));
-const transfers = [];
-let time = 0, failure = "";
-Date.now = () => time;
-globalThis.device = {
-    color: (x,y) => [x,y,255],
-    log: () => {},
-    bulk_transfer(ep,data,len,timeout) {
-        transfers.push([ep,data,len,timeout]);
-        if (failure === "throw") throw Error("busy");
-        if (failure === "timeout" && ep === 129) throw Error("timed out");
-        if (failure === "short") return 2;
-        return ep === 1 || failure === "empty" ? [] : [1];
-    }
-};
 for (const spec of p.ControllableParameters()) globalThis[spec.property] = spec.default;
-function tick(ms=55) { time += ms; p.Render(); }
-assert.equal(p.Type(),"RAWUSB");
-assert.equal(p.VendorId(),0x0416);
-assert.equal(p.ProductId(),0x8051);
-assert.ok(p.Validate({interface:0}) && !p.Validate({interface:1}));
-assert.deepEqual(p.ConflictingProcesses(),[]);
-assert.equal(new Set(p.LedPositions().map(String)).size,35);
-assert.equal(p.LedNames().length,35);
-p.Initialize();
-tick();
-assert.equal(transfers.length,0);
-function verify(colors) {
-    assert.equal(transfers.length,6);
-    for (const pos of [0,15,30]) {
-        const data = [17,pos,0,0,...colors.slice(pos,pos+15).flat()];
-        data.push(...Array(64-data.length).fill(0));
-        assert.deepEqual(transfers.shift(),[1,data,64,100]);
-        assert.deepEqual(transfers.shift(),[129,[],64,200]);
-    }
+
+function advance(ms = 1000) {
+    now += ms;
 }
-RingMode = "Test teal once";
-tick(); tick();
-verify(Array(35).fill([0,96,80]));
-RingMode = "Canvas";
-tick(); tick();
-verify(p.LedPositions().map(([x,y])=>[x,y,255]));
-ReverseRing = true;
-RingOffset = 2;
-tick(1);
-assert.equal(transfers.length,0);
-tick();
-verify(Array.from({length:35},(_,i)=>[...p.LedPositions()[(37-i)%35],255]));
+
+function lightingRequests() {
+    return requests.filter(request => request.url.includes("action=Device&"));
+}
+
+function resetHttp() {
+    requests.length = 0;
+    controllers = {[path]: 17104896};
+    discoveryStatus = 200;
+    lightingStatus = 200;
+    lightingReply = "true";
+    deferDiscovery = false;
+}
+
+function initialize(mode = "Paused") {
+    resetHttp();
+    RingMode = mode;
+    p.Initialize();
+}
+
+assert.equal(p.Type(), "network");
+const discovery = new p.DiscoveryService();
+discovery.Initialize();
+assert.deepEqual(added, [{
+    id: "hydroshift-curved-lconnect-local",
+    name: p.Name(),
+}]);
+assert.deepEqual(announced, added);
+
+initialize();
+p.Render();
+assert.equal(requests.length, 0, "Paused must not make HTTP requests");
+
+RingMode = "Test cyan once";
+advance();
+p.Render();
+assert.equal(requests[0].method, "POST");
+assert.equal(requests[0].url, base + "SyncControllerList");
+assert.equal(requests[0].async, true);
+assert.equal(requests[0].body, "");
+assert.equal(requests[1].method, "POST");
+assert.equal(requests[1].url, base + "Device&devicePath=" +
+    encodeURIComponent(Buffer.from(path).toString("base64")) + "&type=SetLightingEffectSetting");
+assert.equal(requests[1].async, true);
+assert.deepEqual(JSON.parse(requests[1].body), {
+    IgnoreApply: false,
+    Mode: 2,
+    Setting: {
+        Colors: [{
+            ColorContext: null,
+            A: 255,
+            R: 0,
+            G: 255,
+            B: 255,
+            ScA: 1,
+            ScR: 0,
+            ScG: 1,
+            ScB: 1,
+        }],
+        Brightness: 100,
+        Speed: null,
+        IsReverseDirection: null,
+    },
+});
+advance();
+p.Render();
+assert.equal(lightingRequests().length, 1, "test color must be single-shot");
+
+initialize("Canvas");
+canvasColor = [12, 34, 56];
+advance();
+p.Render();
+assert.equal(lightingRequests().length, 1);
+canvasColor = [90, 80, 70];
+advance(499);
+p.Render();
+assert.equal(lightingRequests().length, 1, "canvas writes must be limited to 2 Hz");
+advance(1);
+p.Render();
+assert.equal(lightingRequests().length, 2);
+advance();
+p.Render();
+assert.equal(lightingRequests().length, 2, "unchanged canvas color must be deduplicated");
+
+for (const candidateControllers of [
+    {},
+    {
+        [path]: 17104896,
+        ["\\\\?\\usb#vid_1cbe&pid_a068#other#{guid}"]: 17104896,
+    },
+]) {
+    initialize("Canvas");
+    controllers = candidateControllers;
+    advance();
+    p.Render();
+    assert.equal(lightingRequests().length, 0, "missing or ambiguous targets must not be written");
+}
+
+initialize("Canvas");
+discoveryStatus = 503;
+advance();
+p.Render();
+advance();
+p.Render();
+assert.equal(lightingRequests().length, 0, "failed discovery must stop writes");
+
+initialize("Canvas");
+lightingReply = "false";
+advance();
+p.Render();
+canvasColor = [1, 2, 3];
+advance();
+p.Render();
+assert.equal(lightingRequests().length, 1, "a rejected write must stop later writes");
+
+initialize("Canvas");
+deferDiscovery = true;
+advance();
+p.Render();
+const pausedDiscovery = requests.at(-1);
+RingMode = "Paused";
+advance();
+p.Render();
+assert.equal(pausedDiscovery.aborted, true);
+pausedDiscovery.complete(200, JSON.stringify({[path]: 17104896}));
+assert.equal(lightingRequests().length, 0, "pausing during discovery must prevent writes");
+
+initialize("Canvas");
+deferDiscovery = true;
+advance();
+p.Render();
+const shutdownDiscovery = requests.at(-1);
 p.Shutdown();
-RingOffset = 3;
-tick();
-assert.equal(transfers.length,0);
-for (failure of ["throw","short"]) {
-    p.Initialize();
-    tick(); tick();
-    assert.equal(transfers.length,1);
-    transfers.length = 0;
+assert.equal(shutdownDiscovery.aborted, true);
+shutdownDiscovery.complete(200, JSON.stringify({[path]: 17104896}));
+advance();
+p.Render();
+assert.equal(lightingRequests().length, 0, "shutdown must prevent writes");
+
+for (const request of requests) {
+    assert.equal(request.method, "POST");
+    assert.equal(request.async, true);
 }
-for (failure of ["empty","timeout"]) {
-    p.Initialize();
-    tick(); tick();
-    verify(Array.from({length:35},(_,i)=>[...p.LedPositions()[(38-i)%35],255]));
-}
-console.log("PASS identity, layout, pause, one-shot, RGB bytes, padding, rate limit, deduplication, reversal, shutdown, USB faults");
+
+console.log("PASS network discovery, exact HTTP payload, one-shot, canvas throttle/dedup, target safety, cancellation, failures, shutdown");
