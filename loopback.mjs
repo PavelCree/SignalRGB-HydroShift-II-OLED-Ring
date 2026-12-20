@@ -7,7 +7,7 @@ const server=http.createServer(async (req,res)=>{
  let body=''; for await (const chunk of req) body+=chunk;
  calls.push([req.method,req.url,body]);
  res.setHeader("Content-Type","application/json");
- res.end(calls.length===1?JSON.stringify({[path]:17104896}):"true");
+ res.end(calls.length===1?JSON.stringify({[path]:17104896}):"1");
 });
 await new Promise(r=>server.listen(0,"127.0.0.1",r));
 try {
@@ -15,7 +15,8 @@ try {
  assert.ok(!js.includes('127.0.0.1:11021'));
  const p=await import("data:text/javascript;base64,"+Buffer.from(js).toString("base64"));
  const logs=[];
- globalThis.device={log:s=>logs.push(s),color:()=>[0,0,255]};
+ let sample=[0,0,255];
+ globalThis.device={log:s=>logs.push(s),color:()=>sample};
  globalThis.XMLHttpRequest=class {
   open(method,url) {this.method=method;this.url=url}
   setRequestHeader(k,v){this.headers={[k]:v}}
@@ -40,5 +41,15 @@ try {
 
  assert.deepEqual(JSON.parse(calls[1][2]),expected);
  assert.match(logs[1],/Lighting HTTP 200/);
- console.log('PASS loopback HTTP, exact discovery + encoded path, blue JSON and HTTP response');
+ for (const [index, color] of [[255,0,0],[0,255,0]].entries()) {
+   await new Promise(r=>setTimeout(r,550));
+   sample=color;
+   p.Render();
+   for(let i=0;i<100 && logs.length<3+index;i++) await new Promise(r=>setTimeout(r,10));
+   assert.equal(calls.length,3+index);
+   const {R,G,B}=JSON.parse(calls.at(-1)[2]).Setting.Colors[0];
+   assert.deepEqual([R,G,B],color);
+   assert.match(logs.at(-1),/Lighting HTTP 200/);
+ }
+ console.log('PASS loopback HTTP, exact discovery + encoded path, blue, red, green on numeric replies');
 }finally{server.close()}

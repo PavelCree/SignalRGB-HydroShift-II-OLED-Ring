@@ -1,7 +1,7 @@
 // HydroShift II OLED Curved 360. L-Connect owns both USB interfaces.
 /* global device, service, RingMode, XMLHttpRequest */
 export function Name() { return "HydroShift II OLED Curved - L-Connect Ring"; }
-export function Version() { return "2.0.0"; }
+export function Version() { return "2.0.1"; }
 export function Publisher() { return "Community"; }
 export function Type() { return "network"; }
 export function Validate() { return true; }
@@ -34,11 +34,15 @@ let failed = false;
 let lastColor = "";
 let nextWrite = 0;
 let deadline = 0;
+let replies = 0;
+let lastReport = 0;
 
 function reset() {
     const old = pending;
     pending = null;
     if (old && typeof old.abort === "function") old.abort();
+    replies = 0;
+    lastReport = 0;
     target = "";
     failed = false;
     lastColor = "";
@@ -49,7 +53,7 @@ export function Initialize() {
     active = true;
     mode = "";
     nextWrite = 0;
-    device.log("L-Connect Ring 2.0.0 | local HTTP | one color | USB disabled");
+    device.log("L-Connect Ring 2.0.1 | local HTTP | one color | USB disabled");
 }
 
 export function Shutdown() {
@@ -110,13 +114,34 @@ function linear(byte) {
     return v <= 0.04045 ? v / 12.92 : Math.pow((v + 0.055) / 1.055, 2.4);
 }
 
+// The settings endpoint has no documented success schema. Treat HTTP status
+// and explicit errors separately from an unknown, potentially valid payload.
+function rejected(text) {
+    if (/^(false|0|null|error.*|failed.*|failure.*)$/i.test(text)) return true;
+    if (text[0] !== "{") return false;
+    try {
+        const value = JSON.parse(text);
+        return value.Success === false || value.success === false ||
+            value.ok === false || !!value.Error || !!value.error;
+    } catch (_) {
+        return false;
+    }
+}
+
 function sendColor() {
     const test = mode === "Test cyan once";
     const sample = test ? [0, 255, 255] : device.color(0, 0);
     const rgb = [0, 1, 2].map(i => Math.max(0, Math.min(255, Math.round(sample[i]))));
     if (rgb.some(x => !Number.isFinite(x))) return fail("Invalid canvas color");
     const key = rgb.join(",");
-    if (lastColor === key || Date.now() < nextWrite) return;
+    if (Date.now() < nextWrite) return;
+    if (lastColor === key) {
+        if (!test && Date.now() - lastReport >= 15000) {
+            device.log("Canvas unchanged RGB " + key + ". Check the ring position in Layouts.");
+            lastReport = Date.now();
+        }
+        return;
+    }
     const [R, G, B] = rgb;
     const color = {ColorContext: null, A: 255, R, G, B, ScA: 1, ScR: linear(R), ScG: linear(G), ScB: linear(B)};
     const payload = {IgnoreApply: false, Mode: 2, Setting: {
@@ -126,11 +151,14 @@ function sendColor() {
     post("Device&devicePath=" + target + "&type=SetLightingEffectSetting",
         JSON.stringify(payload), function(text, status) {
             const result = String(text || "").trim();
-            if (/^(false|0|null|error.*)$/i.test(result)) return fail("L-Connect rejected lighting");
-            if (result && !/^true$/i.test(result)) {
-                return fail("Unrecognized lighting reply (HTTP " + status + "). Check the ring");
+            if (rejected(result)) return fail("L-Connect rejected lighting");
+            replies++;
+            if (replies <= 3 || Date.now() - lastReport >= 15000) {
+                const kind = !result ? "empty" : /^true$/i.test(result) ? "true" : "unverified";
+                device.log(mode + " RGB " + key + " | Lighting HTTP " + status +
+                    " | reply " + kind + " | updates " + replies);
+                lastReport = Date.now();
             }
-            if (!lastColor) device.log("Lighting HTTP " + status + ". Verify the ring visually.");
             lastColor = key;
         });
 }

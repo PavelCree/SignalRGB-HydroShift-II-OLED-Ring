@@ -11,6 +11,7 @@ let lightingReply = "true";
 let deferDiscovery = false;
 let canvasColor = [12, 34, 56];
 const requests = [];
+const logs = [];
 
 Date.now = () => now;
 
@@ -59,7 +60,7 @@ class FakeXMLHttpRequest {
 globalThis.XMLHttpRequest = FakeXMLHttpRequest;
 globalThis.device = {
     color: () => canvasColor,
-    log: () => {},
+    log: message => logs.push(message),
 };
 
 const added = [];
@@ -164,6 +165,43 @@ assert.equal(lightingRequests().length, 2);
 advance();
 p.Render();
 assert.equal(lightingRequests().length, 2, "unchanged canvas color must be deduplicated");
+
+advance(15000);
+p.Render();
+assert.match(logs.at(-1), /Canvas unchanged RGB 90,80,70/);
+assert.equal(lightingRequests().length, 2);
+
+// A settings endpoint can return a numeric code or a settings object on HTTP 200.
+for (const reply of ["1", '{"Mode":2}', '"OK"', "true", ""]) {
+    initialize("Test cyan once");
+    lightingReply = reply;
+    advance();
+    p.Render();
+    RingMode = "Canvas";
+    for (const sample of [[255, 0, 0], [0, 0, 255], [0, 255, 0]]) {
+        canvasColor = sample;
+        advance(550);
+        p.Render();
+    }
+    const colors = lightingRequests().map(req => {
+        const {R, G, B} = JSON.parse(req.body).Setting.Colors[0];
+        return [R, G, B];
+    });
+    assert.deepEqual(colors, [[0,255,255], [255,0,0], [0,0,255], [0,255,0]], reply);
+}
+
+for (const reply of ["false", "0", "null", '{"Success":false}', '{"error":"busy"}']) {
+    initialize("Canvas");
+    lightingReply = reply;
+    advance();
+    p.Render();
+    canvasColor = [1,2,3];
+    advance();
+    p.Render();
+    assert.equal(lightingRequests().length, 1);
+    assert.match(logs.at(-1), /rejected/);
+    canvasColor = [0,255,0];
+}
 
 for (const candidateControllers of [
     {},
